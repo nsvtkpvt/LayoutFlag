@@ -240,6 +240,7 @@ impl App {
                 ""
             },
             reset,
+            self.s.tray_transparency,
         );
     }
     unsafe fn timer(&mut self, ms: u32) {

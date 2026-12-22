@@ -47,7 +47,7 @@ fn menu_navigation() {
     let d = Copy::new("menu");
     let mut keys = String::from("99\n2\n");
     #[cfg(feature = "flags")]
-    keys.push_str("3\n2\n121\n2\n36\n0\n");
+    keys.push_str("3\n2\n121\n2\n36\n9\n35\n10\n65\n0\n");
     #[cfg(feature = "words")]
     keys.push_str(if cfg!(feature = "flags") {
         "4\n"
@@ -80,11 +80,44 @@ fn menu_navigation() {
     assert!(d.ini().contains("Enabled=False") && d.ini().contains("Game=True"));
     #[cfg(feature = "flags")]
     assert!(d.ini().contains("Gap=36") && text.contains("Недопустимое число"));
+    #[cfg(feature = "flags")]
+    assert!(d.ini().contains("Transparency=35") && d.ini().contains("TrayTransparency=65"));
     #[cfg(feature = "words")]
     {
         let json = fs::read_to_string(d.0.join("Words.json")).unwrap();
         assert!(json.contains("первый текст") && !json.contains("второй текст"));
         assert!(text.contains("Ключ уже существует"));
+    }
+}
+#[test]
+fn transparency_limits() {
+    let d = Copy::new("transparency");
+    let path = d.0.join("LayoutFlag.ini");
+    fs::write(&path, "Gap=19\nCustom=keep\n[Words]\nfoo=bar").unwrap();
+    for key in ["opacity", "tray-opacity"] {
+        let before = d.ini();
+        for bad in ["-1", "91", "255", "abc"] {
+            d.run(&[key, bad], "", false);
+            assert_eq!(d.ini(), before);
+        }
+        d.run(&[key, "90"], "", cfg!(feature = "flags"));
+    }
+    #[cfg(feature = "flags")]
+    {
+        d.run(&["opacity", "0"], "", true);
+        let data = d.ini();
+        assert!(data.lines().any(|l| l == "Transparency=0"));
+        assert!(
+            data.contains("TrayTransparency=90")
+                && data.contains("Custom=keep")
+                && data.contains("foo=bar")
+        );
+        for key in ["Transparency", "TrayTransparency"] {
+            let bad = format!("{key}=91");
+            fs::write(&path, &bad).unwrap();
+            d.run(&["enable", "off"], "", false);
+            assert_eq!(d.ini(), bad);
+        }
     }
 }
 #[test]

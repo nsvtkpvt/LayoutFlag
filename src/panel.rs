@@ -168,12 +168,22 @@ fn hidden_reload() {
         fs::write(&ini, "Mode=1\nMode=2").unwrap();
         assert!(app.read_panel(false).is_err());
         assert!(app.dirty);
-        fs::write(&ini, "Replace=True\nGap=55\nVolume=31").unwrap();
+        fs::write(
+            &ini,
+            "Replace=True\nGap=55\nVolume=31\nTransparency=37\nTrayTransparency=81",
+        )
+        .unwrap();
         fs::remove_file(&words).unwrap();
         app.read_panel(false).unwrap();
         assert!(!app.dirty);
         assert_eq!(send(h, 103, WM_USER, 0, 0), 55);
         assert_eq!(send(h, 112, WM_USER, 0, 0), 31);
+        assert_eq!(send(h, 117, WM_USER, 0, 0), 37);
+        assert_eq!(send(h, 119, WM_USER, 0, 0), 81);
+        for id in [117, 119] {
+            send(h, id, TBM_SETPOS, 1, 100);
+            assert_eq!(send(h, id, WM_USER, 0, 0), 90);
+        }
         assert_ne!(IsWindowEnabled(GetDlgItem(h, 412)), 0);
         for data in [b"{".as_slice(), &[255]] {
             fs::write(&words, data).unwrap();
@@ -418,12 +428,27 @@ impl App {
             CheckDlgButton(h, id, val as u32);
         }
         CheckRadioButton(h, 201, 204, 201 + self.s.mode as i32);
-        for (id, max, v) in [(103, 120, self.s.gap), (112, 100, self.s.volume as i32)] {
+        for (id, max, v) in [
+            (103, 120, self.s.gap),
+            (112, 100, self.s.volume as i32),
+            (117, 90, self.s.transparency as i32),
+            (119, 90, self.s.tray_transparency as i32),
+        ] {
             send(h, id, TBM_SETRANGEMAX, 1, max);
             send(h, id, TBM_SETPOS, 1, v as isize);
         }
         label(h, 102, &format!("Отступ: {} пикс.", self.s.gap));
         label(h, 111, &format!("Громкость: {} %", self.s.volume));
+        label(
+            h,
+            116,
+            &format!("Прозрачность флага: {} %", self.s.transparency),
+        );
+        label(
+            h,
+            118,
+            &format!("Прозрачность в трее: {} %", self.s.tray_transparency),
+        );
         label(h, 104, "Наведите мышь для проверки флага");
         label(h, 206, "Щёлкните для проверки ввода");
         self.sounds();
@@ -450,6 +475,9 @@ impl App {
         self.dirty = false;
         self.deferred_error = false;
         self.s = loaded;
+        if !self.h.is_null() {
+            self.tray(false);
+        }
         self.player = Default::default();
         self.sync_controls();
         self.grid();
@@ -472,6 +500,27 @@ impl App {
                 let vol = pos.clamp(0, 100) as u8;
                 self.s.volume = vol;
                 label(h, id - 1, &format!("Громкость: {vol} %"));
+            }
+            117 => {
+                self.s.transparency = pos.clamp(0, 90) as u8;
+                label(
+                    h,
+                    116,
+                    &format!("Прозрачность флага: {} %", self.s.transparency),
+                );
+                if !self.paused {
+                    self.preview = Some(Instant::now());
+                    self.tick();
+                }
+            }
+            119 => {
+                self.s.tray_transparency = pos.clamp(0, 90) as u8;
+                label(
+                    h,
+                    118,
+                    &format!("Прозрачность в трее: {} %", self.s.tray_transparency),
+                );
+                self.tray(false);
             }
             _ => return,
         }

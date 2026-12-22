@@ -183,6 +183,20 @@ fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
                 Value("tone", "1 — мягкий, 2 — системный или имя WAV из Sounds"),
             ));
             items.push(("Прослушать".into(), Run(&["play"])));
+            items.push((
+                format!("Прозрачность флага у курсора: {}%", s.transparency),
+                Value(
+                    "opacity",
+                    "Прозрачность флага (0 — непрозрачный, 90 — едва видимый)",
+                ),
+            ));
+            items.push((
+                format!("Прозрачность значка в трее: {}%", s.tray_transparency),
+                Value(
+                    "tray-opacity",
+                    "Прозрачность значка (0 — непрозрачный, 90 — едва видимый)",
+                ),
+            ));
         }
         #[cfg(feature = "words")]
         Words => {

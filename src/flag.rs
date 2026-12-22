@@ -136,7 +136,10 @@ impl Drop for Image {
         }
     }
 }
-unsafe fn icon(dir: &Path, lang: &str) -> Image {
+fn alpha(percent: u8) -> u8 {
+    ((255 * (100 - u16::from(percent.min(90))) + 50) / 100) as u8
+}
+unsafe fn load_pixels(dir: &Path, lang: &str) -> Vec<u32> {
     let decoded = png(&dir.join("Flags").join(format!("{lang}.png")));
     let fallback = decoded.is_none() && !matches!(lang, "ru" | "en");
     let mut data = decoded.unwrap_or_else(|| pixels(lang));
@@ -181,6 +184,10 @@ unsafe fn icon(dir: &Path, lang: &str) -> Image {
         }
         DeleteDC(dc);
     }
+    data
+}
+unsafe fn make_icon(data: &[u32]) -> Image {
+    assert_eq!(data.len(), 384);
     let mask = [0u8; 64];
     let icon = CreateIcon(
         null_mut(),
@@ -193,13 +200,46 @@ unsafe fn icon(dir: &Path, lang: &str) -> Image {
     );
     Image { icon }
 }
+#[cfg(test)]
+unsafe fn icon(dir: &Path, lang: &str) -> Image {
+    make_icon(&load_pixels(dir, lang))
+}
+struct CachedFlag {
+    pixels: Vec<u32>,
+    popup: Image,
+    tray: Option<(u8, Image)>,
+}
+impl CachedFlag {
+    unsafe fn tray_icon(&mut self, percent: u8) -> HICON {
+        if percent == 0 {
+            return self.popup.icon;
+        }
+        if let Some((_, img)) = self.tray.as_ref().filter(|(old, _)| *old == percent) {
+            return img.icon;
+        }
+        // CreateIcon takes straight RGB. Scaling RGB here would dim the icon twice.
+        let a = u32::from(alpha(percent));
+        let mut data = [0u32; 384];
+        for (out, &p) in data.iter_mut().zip(&self.pixels) {
+            *out = a << 24 | (p & 0x00ff_ffff);
+        }
+        let img = make_icon(&data);
+        let handle = img.icon;
+        if handle.is_null() {
+            return self.popup.icon;
+        }
+        self.tray = Some((percent, img));
+        handle
+    }
+}
 pub const TRAY: u32 = WM_APP + 10;
 const SS_ICON: u32 = 3;
 const SS_REALSIZEIMAGE: u32 = 2048;
 pub struct Flags {
     pub popup: HWND,
     owner: HWND,
-    cache: HashMap<String, Image>,
+    cache: HashMap<String, CachedFlag>,
+    popup_alpha: u8,
     last: Option<(i32, i32)>,
     added: bool,
     lang: String,
@@ -220,8 +260,8 @@ impl Flags {
             null_mut(),
             null(),
         );
-        SetLayeredWindowAttributes(popup, 0, 254, LWA_ALPHA);
         Self {
+            popup_alpha: 0,
             popup,
             owner,
             cache: HashMap::new(),
@@ -230,18 +270,30 @@ impl Flags {
             lang: String::new(),
         }
     }
-    pub unsafe fn update(&mut self, dir: &Path, lang: &str, status: &str, reset: bool) {
-        let img = self
-            .cache
-            .entry(lang.to_string())
-            .or_insert_with(|| icon(dir, lang));
+    pub unsafe fn update(
+        &mut self,
+        dir: &Path,
+        lang: &str,
+        status: &str,
+        reset: bool,
+        tray_transparency: u8,
+    ) {
+        let img = self.cache.entry(lang.to_string()).or_insert_with(|| {
+            let pixels = load_pixels(dir, lang);
+            CachedFlag {
+                popup: make_icon(&pixels),
+                pixels,
+                tray: None,
+            }
+        });
         if self.lang != lang {
             self.lang = lang.into();
-            SendMessageW(self.popup, STM_SETICON, img.icon as usize, 0);
+            SendMessageW(self.popup, STM_SETICON, img.popup.icon as usize, 0);
         }
+        let tray_icon = img.tray_icon(tray_transparency);
         let mut n = self.notify();
         n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
-        n.hIcon = self.cache[lang].icon;
+        n.hIcon = tray_icon;
         n.uCallbackMessage = TRAY;
         let label = wide(&format!(
             "LayoutFlag v{} • {}{status}",
@@ -275,6 +327,14 @@ impl Flags {
         self.lang.clear();
         self.cache.clear();
     }
+    unsafe fn set_transparency(&mut self, percent: u8) {
+        let value = alpha(percent);
+        if self.popup_alpha != value
+            && SetLayeredWindowAttributes(self.popup, 0, value, LWA_ALPHA) != 0
+        {
+            self.popup_alpha = value;
+        }
+    }
     pub unsafe fn display(&mut self, p: Option<POINT>, s: &Settings) {
         let Some(p) = p else {
             if self.last.take().is_some() {
@@ -282,6 +342,7 @@ impl Flags {
             }
             return;
         };
+        self.set_transparency(s.transparency);
         let mut mon = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -355,6 +416,42 @@ fn custom_and_invalid_png() {
         assert!(!icon(&dir, "de").icon.is_null());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn independent_alpha() {
+    unsafe {
+        let mut flags = Flags::new(null_mut());
+        let pixels = pixels("ru");
+        let mut img = CachedFlag {
+            popup: make_icon(&pixels),
+            pixels,
+            tray: None,
+        };
+        let dc = CreateCompatibleDC(null_mut());
+        let bm = CreateBitmap(24, 16, 1, 32, null());
+        let old = SelectObject(dc, bm);
+        for (percent, expected) in [(0, 255u8), (50, 128), (90, 26), (0, 255)] {
+            flags.set_transparency(percent);
+            let mut actual = 0;
+            assert_ne!(
+                GetLayeredWindowAttributes(flags.popup, null_mut(), &mut actual, null_mut()),
+                0
+            );
+            assert_eq!(actual, expected);
+            let handle = img.tray_icon(percent);
+            assert_eq!(handle, img.tray_icon(percent));
+            assert_ne!(PatBlt(dc, 0, 0, 24, 16, BLACKNESS), 0);
+            assert_ne!(
+                DrawIconEx(dc, 0, 0, handle, 24, 16, 0, null_mut(), DI_NORMAL),
+                0
+            );
+            assert_eq!(GetPixel(dc, 12, 2), u32::from(expected) * 0x10101);
+            assert_eq!(img.tray_icon(0), img.popup.icon);
+        }
+        SelectObject(dc, old);
+        DeleteObject(bm);
+        DeleteDC(dc);
+    }
 }
 #[test]
 fn edges() {

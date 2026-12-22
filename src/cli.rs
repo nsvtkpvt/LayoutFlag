@@ -372,6 +372,10 @@ fn editor_contract() {
 }
 fn help() {
     println!("menu — открыть меню управления");
+    #[cfg(feature = "flags")]
+    println!(
+        "opacity 0..90 — прозрачность флага (%) | tray-opacity 0..90 — прозрачность значка (%)"
+    );
     println!("{NAME} v{}\nstart | run | stop | status | reload | show | enable on/off\ngame on/off | games add/remove EXE | startup on/off\nhotkeys | advanced | registry toggle/response | delay [0..2000]",env!("LAYOUTFLAG_VERSION"));
     #[cfg(feature = "flags")]
     println!("mode 0..3 | gap 0..120 | flip on/off | preview | sound on/off | volume 0..100 | tone soft/system/FILE.wav | play");
@@ -603,6 +607,10 @@ fn dispatch(a: &[&str]) -> io::Result<()> {
         #[cfg(feature = "flags")]
         ["gap", v] => s.gap = number(v, 120)?,
         #[cfg(feature = "flags")]
+        ["opacity", v] => s.transparency = number(v, 90)?,
+        #[cfg(feature = "flags")]
+        ["tray-opacity", v] => s.tray_transparency = number(v, 90)?,
+        #[cfg(feature = "flags")]
         ["flip", v] => s.flip = boolean(v)?,
         #[cfg(feature = "flags")]
         ["sound", v] => s.sound = boolean(v)?,
@@ -722,7 +730,12 @@ fn dispatch(a: &[&str]) -> io::Result<()> {
     }
     s.save(dir)?;
     drop(guard);
-    reload(&s, false)
+    reload(&s, false)?;
+    #[cfg(feature = "flags")]
+    if matches!(a, ["opacity", _]) && s.enabled && !owned()?.is_null() {
+        notify(PREVIEW)?;
+    }
+    Ok(())
 }
 #[test]
 fn status_does_not_mix_revisions() {

@@ -89,6 +89,10 @@ pub struct Settings {
     pub tone: String,
     pub flip: bool,
     pub gap: i32,
+    #[cfg(feature = "flags")]
+    pub transparency: u8,
+    #[cfg(feature = "flags")]
+    pub tray_transparency: u8,
     pub replace: bool,
     pub apps: Vec<String>,
     pub game: bool,
@@ -114,6 +118,10 @@ impl Default for Settings {
             tone: String::new(),
             flip: true,
             gap: 12,
+            #[cfg(feature = "flags")]
+            transparency: 0,
+            #[cfg(feature = "flags")]
+            tray_transparency: 0,
             replace: false,
             apps: vec![],
             game: false,
@@ -217,8 +225,21 @@ impl Settings {
                     continue;
                 };
                 let keys = [
-                    "Mode", "Enabled", "Game", "Games", "Flip", "Sound", "Tone", "Volume", "Gap",
-                    "Replace", "Apps",
+                    "Mode",
+                    "Enabled",
+                    "Game",
+                    "Games",
+                    "Flip",
+                    "Sound",
+                    "Tone",
+                    "Volume",
+                    "Gap",
+                    "Replace",
+                    "Apps",
+                    #[cfg(feature = "flags")]
+                    "Transparency",
+                    #[cfg(feature = "flags")]
+                    "TrayTransparency",
                 ];
                 let Some(k) = keys
                     .into_iter()
@@ -259,6 +280,17 @@ impl Settings {
                     "Tone" => s.tone = v.into(),
                     "Volume" => s.volume = v.parse().unwrap_or(45).min(100),
                     "Gap" => s.gap = v.parse().unwrap_or(12).clamp(0, 120),
+                    #[cfg(feature = "flags")]
+                    "Transparency" | "TrayTransparency" => {
+                        let n = v.parse::<u8>().ok().filter(|n| *n <= 90).ok_or_else(|| {
+                            error(format!("{k}: укажите прозрачность от 0 до 90"))
+                        })?;
+                        if k == "Transparency" {
+                            s.transparency = n;
+                        } else {
+                            s.tray_transparency = n;
+                        }
+                    }
                     "Replace" => s.replace = yes,
                     "Apps" => s.apps = paths(v),
                     _ => unreachable!(),
@@ -365,7 +397,6 @@ impl Settings {
             concat!(
                 "Mode={}\r\nGame={}\r\nGames={}\r\nVolume={}\r\nFlip={}\r\n",
                 "Tone={}\r\nSound={}\r\nEnabled={}\r\nReplace={}\r\nGap={}\r\nApps={}\r\n",
-                "{}"
             ),
             self.mode,
             b(self.game),
@@ -378,9 +409,14 @@ impl Settings {
             b(self.replace),
             self.gap,
             self.apps.join("|"),
-            self.extra.join("\r\n")
         );
+        #[cfg(feature = "flags")]
+        data.push_str(&format!(
+            "Transparency={}\r\nTrayTransparency={}\r\n",
+            self.transparency, self.tray_transparency
+        ));
         if !self.extra.is_empty() {
+            data.push_str(&self.extra.join("\r\n"));
             data.push_str("\r\n");
         }
         self.ini_rev = Some(write(&dir.join("LayoutFlag.ini"), self.ini_rev, data)?);
