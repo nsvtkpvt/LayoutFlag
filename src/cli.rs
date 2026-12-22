@@ -1,11 +1,82 @@
 use super::*;
 use std::{env, fs, process::Command, thread, time::Duration};
+#[cfg(not(test))]
 const NAME: &str = env!("EDITION");
+#[cfg(test)]
+const NAME: &str = "LayoutFlag.Test.Hidden.v12";
 fn window() -> HWND {
     unsafe { FindWindowW(wide(NAME).as_ptr(), wide("LayoutFlag").as_ptr()) }
 }
-fn notify(msg: u32) -> io::Result<()> {
+fn owned() -> io::Result<HWND> {
     let h = window();
+    if !h.is_null() && !same_executable(h)? {
+        return Err(error("Запущена другая копия LayoutFlag"));
+    }
+    Ok(h)
+}
+fn query(h: HWND, msg: u32) -> io::Result<usize> {
+    let mut result = 0;
+    if unsafe {
+        SendMessageTimeoutW(
+            h,
+            msg,
+            0,
+            0,
+            SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            100,
+            &mut result,
+        )
+    } == 0
+    {
+        return Err(error("Нет ответа экземпляра"));
+    }
+    Ok(result)
+}
+fn reload(s: &Settings, required: bool) -> io::Result<()> {
+    let h = owned()?;
+    if h.is_null() && !required {
+        return Ok(());
+    }
+    if h.is_null() {
+        return Err(error("Не запущено"));
+    }
+    let before = query(h, QUERY_REV)?;
+    if before == 0 {
+        return Err(error("Экземпляр не готов или устарел"));
+    }
+    if unsafe { PostMessageW(h, RELOAD, 0, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(500) {
+        thread::sleep(Duration::from_millis(10));
+        let rev = query(h, QUERY_REV)?;
+        if rev == before {
+            continue;
+        }
+        let version = query(h, QUERY_HASH)? as u64;
+        let err = query(h, QUERY_ERR)?;
+        if query(h, QUERY_REV)? != rev {
+            continue;
+        }
+        if owned()? != h || err == 2 {
+            return Err(error("Применение настроек не подтверждено"));
+        }
+        if version != s.revision() {
+            return Err(error("Применена другая конфигурация"));
+        }
+        if err != 0 {
+            if required {
+                return Err(error("Применено частично: словарь недоступен"));
+            }
+            eprintln!("Настройки применены. Замены отключены: проверьте Words.json");
+        }
+        return Ok(());
+    }
+    Err(error("Применение не подтверждено, проверьте status"))
+}
+fn notify(msg: u32) -> io::Result<()> {
+    let h = owned()?;
     if h.is_null() {
         return Err(error("Не запущено"));
     }
@@ -57,9 +128,9 @@ fn list(items: &mut Vec<String>, action: &str, file: &str) -> io::Result<()> {
 fn help() {
     println!("{NAME} v{}\nstart | run | stop | status | reload | show | enable on/off\ngame on/off | games add/remove EXE | startup on/off\nhotkeys | advanced | registry toggle/response | delay [0..2000]",env!("LAYOUTFLAG_VERSION"));
     #[cfg(feature = "flags")]
-    println!("mode 0..3 | gap 0..120 | flip on/off | preview | sound on/off | volume 0..100 | tone soft/system/FILE.wav | play");
+    println!("mode 0..3 | gap 0..120 | opacity 15..100 | flip on/off | preview | sound on/off | volume 0..100 | tone soft/system/FILE.wav | auto-volume 0..100 | auto-tone double/FILE.wav | play [auto]");
     #[cfg(feature = "words")]
-    println!("replace on/off | apps add/remove EXE | search on/off | words | put KEY VALUE | edit OLD NEW VALUE | delete KEY");
+    println!("replace on/off | apps add/remove EXE | search on/off | words [init] | put KEY VALUE | edit OLD NEW VALUE | delete KEY");
 }
 pub fn main() -> io::Result<()> {
     let exe = env::current_exe()?;
@@ -74,10 +145,9 @@ pub fn main() -> io::Result<()> {
         }
         ["run"] => return unsafe { launch() },
         [] | ["start"] => {
-            if !window().is_null() {
+            if !owned()?.is_null() {
                 return Err(error("Уже запущено"));
             }
-            Settings::load(dir)?;
             // Do not keep pipes from the caller's shell open in the resident process.
             let mut info = PROCESS_INFORMATION::default();
             let startup = STARTUPINFOW {
@@ -102,18 +172,28 @@ pub fn main() -> io::Result<()> {
                     return Err(io::Error::last_os_error());
                 }
                 CloseHandle(info.hThread);
-                CloseHandle(info.hProcess);
             }
             for _ in 0..100 {
-                thread::sleep(Duration::from_millis(25));
+                if unsafe { WaitForSingleObject(info.hProcess, 25) } != WAIT_TIMEOUT {
+                    unsafe {
+                        CloseHandle(info.hProcess);
+                    }
+                    return Err(error("Процесс завершился при запуске"));
+                }
                 let mut pid = 0;
                 unsafe {
                     GetWindowThreadProcessId(window(), &mut pid);
                 }
-                if pid == info.dwProcessId {
+                if pid == info.dwProcessId && query(window(), QUERY_REV).is_ok_and(|v| v != 0) {
+                    unsafe {
+                        CloseHandle(info.hProcess);
+                    }
                     println!("{NAME}: PID {pid}");
                     return Ok(());
                 }
+            }
+            unsafe {
+                CloseHandle(info.hProcess);
             }
             return Err(error("Запуск не подтверждён"));
         }
@@ -129,7 +209,7 @@ pub fn main() -> io::Result<()> {
         }
         ["status"] => {
             let mut pid = 0;
-            let h = window();
+            let h = owned()?;
             if !h.is_null() {
                 unsafe {
                     GetWindowThreadProcessId(h, &mut pid);
@@ -140,6 +220,17 @@ pub fn main() -> io::Result<()> {
                 env!("LAYOUTFLAG_VERSION"),
                 reg_get(RUN, NAME).as_ref() == Some(&boot)
             );
+            if !h.is_null() {
+                println!(
+                    "revision={} error={}",
+                    query(h, QUERY_REV)?,
+                    query(h, QUERY_ERR)?
+                );
+            }
+            #[cfg(feature = "words")]
+            if let Some(e) = Settings::load(dir)?.dictionary_error {
+                eprintln!("{e}");
+            }
             return Ok(());
         }
         ["startup", v] => {
@@ -200,7 +291,19 @@ pub fn main() -> io::Result<()> {
                     "LastKey",
                     Some(&full),
                 )?;
-                Command::new(system().join("regedit.exe")).spawn()?;
+                let result = unsafe {
+                    windows_sys::Win32::UI::Shell::ShellExecuteW(
+                        null_mut(),
+                        wide("open").as_ptr(),
+                        wide(&system().join("regedit.exe").to_string_lossy()).as_ptr(),
+                        null(),
+                        null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if result as usize <= 32 {
+                    return Err(error("Не удалось открыть редактор реестра"));
+                }
             }
             return Ok(());
         }
@@ -208,16 +311,42 @@ pub fn main() -> io::Result<()> {
         ["preview"] => return notify(PREVIEW),
         _ => {}
     }
-    if a.iter().any(|v| v.contains(['\r', '\n', '|'])) {
+    if a.iter().any(|v| v.contains(['\r', '\n']))
+        || (!matches!(a.first(), Some(&"put" | &"edit")) && a.iter().any(|v| v.contains('|')))
+    {
         return Err(error("Недопустимый символ"));
     }
+    if a == ["show"] {
+        print!("{}", fs::read_to_string(dir.join("LayoutFlag.ini"))?);
+        return Ok(());
+    }
+    if a == ["reload"] {
+        return match Settings::load(dir) {
+            Ok(s) => reload(&s, true),
+            Err(e) => {
+                notify(RELOAD)?;
+                Err(e)
+            }
+        };
+    }
+    let readonly = matches!(a.as_slice(), ["words"] | ["play"] | ["play", "auto"]);
+    let guard = if readonly {
+        None
+    } else {
+        owned()?;
+        Some(crate::storage::lock(dir)?)
+    };
+    #[cfg(feature = "words")]
+    let mut guard = guard;
     let mut s = Settings::load(dir)?;
+    #[cfg(feature = "words")]
+    let fresh = s.fresh() && !dir.join("Words.json").try_exists()?;
+    #[cfg(feature = "words")]
+    if fresh && !readonly && a != ["words", "init"] {
+        s.dictionary_error = None;
+        s.set_words(serde_json::from_str(include_str!("../default.json"))?)?;
+    }
     match a.as_slice() {
-        ["show"] => {
-            print!("{}", fs::read_to_string(dir.join("LayoutFlag.ini"))?);
-            return Ok(());
-        }
-        ["reload"] => return notify(RELOAD),
         ["enable", v] => s.enabled = boolean(v)?,
         ["game", v] => s.game = boolean(v)?,
         ["games", op, file] => list(&mut s.games, op, file)?,
@@ -226,16 +355,28 @@ pub fn main() -> io::Result<()> {
         #[cfg(feature = "flags")]
         ["gap", v] => s.gap = number(v, 120)?,
         #[cfg(feature = "flags")]
+        ["opacity", v] => {
+            s.opacity = number(v, 100)?;
+            if s.opacity < 15 {
+                return Err(error("Непрозрачность: 15–100"));
+            }
+        }
+        #[cfg(feature = "flags")]
+        ["auto-volume", v] => s.auto_volume = number(v, 100)?,
+        #[cfg(feature = "flags")]
         ["flip", v] => s.flip = boolean(v)?,
         #[cfg(feature = "flags")]
         ["sound", v] => s.sound = boolean(v)?,
         #[cfg(feature = "flags")]
         ["volume", v] => s.volume = number(v, 100)?,
         #[cfg(feature = "flags")]
-        ["tone", v] => {
-            s.tone = match *v {
-                "soft" => String::new(),
-                "system" => "@system".into(),
+        [cmd @ ("tone" | "auto-tone"), v] => {
+            let auto = *cmd == "auto-tone";
+            let tone = if auto { &mut s.auto_tone } else { &mut s.tone };
+            *tone = match *v {
+                "double" if auto => String::new(),
+                "soft" if !auto => String::new(),
+                "system" if !auto => "@system".into(),
                 file if !file.contains(['/', '\\', ':'])
                     && file.to_lowercase().ends_with(".wav")
                     && dir.join("Sounds").join(file).is_file() =>
@@ -246,13 +387,18 @@ pub fn main() -> io::Result<()> {
             }
         }
         #[cfg(feature = "flags")]
-        ["play"] => {
+        ["play"] | ["play", "auto"] => {
             let mut p = audio::Player::default();
-            p.play(dir, &s, true)?;
+            p.play(dir, &s, true, a.len() == 2)?;
             return Ok(());
         }
         #[cfg(feature = "words")]
-        ["replace", v] => s.replace = boolean(v)?,
+        ["replace", v] => {
+            s.replace = boolean(v)?;
+            if s.replace {
+                s.require_words()?;
+            }
+        }
         #[cfg(feature = "words")]
         ["apps", op, file] => list(&mut s.apps, op, file)?,
         #[cfg(feature = "words")]
@@ -265,6 +411,7 @@ pub fn main() -> io::Result<()> {
         }
         #[cfg(feature = "words")]
         ["words"] => {
+            s.require_words()?;
             for (i, (k, v)) in s.words.iter().enumerate() {
                 println!("{}\t{k}\t{v}", i + 1);
             }
@@ -272,11 +419,29 @@ pub fn main() -> io::Result<()> {
             return Ok(());
         }
         #[cfg(feature = "words")]
+        ["words", "init"] => {
+            s.init_words(dir)?;
+            drop(guard);
+            return reload(&s, false);
+        }
+        #[cfg(feature = "words")]
         ["put", _, _] | ["edit", _, _, _] | ["delete", _] => {
+            s.require_words()?;
             let mut m = (*s.words).clone();
             match a.as_slice() {
                 ["put", k, v] => {
-                    m.insert(k.to_string(), (*v).into());
+                    let lower = k.to_lowercase();
+                    let key = m
+                        .keys()
+                        .find(|old| old.to_lowercase() == lower)
+                        .cloned()
+                        .unwrap_or_else(|| k.to_string());
+                    if key != *k {
+                        drop(guard.take());
+                        confirm(&format!("Обновить «{key}», сохранив написание и позицию?"))?;
+                        guard = Some(crate::storage::lock(dir)?);
+                    }
+                    m.insert(key, (*v).into());
                 }
                 ["edit", old, new, v] => {
                     if !m.contains_key(*old) || (old != new && m.contains_key(*new)) {
@@ -294,28 +459,31 @@ pub fn main() -> io::Result<()> {
                         .collect();
                 }
                 ["delete", k] => {
-                    m.remove(*k).ok_or_else(|| error("Нет записи"))?;
+                    m.shift_remove(*k).ok_or_else(|| error("Нет записи"))?;
+                    drop(guard.take());
                     confirm(&format!("Удалить {k}?"))?;
+                    guard = Some(crate::storage::lock(dir)?);
                 }
                 _ => unreachable!(),
             }
             s.set_words(m)?;
+            s.check_snapshot(dir)?;
             s.save_words(dir)?;
-            if !window().is_null() {
-                notify(RELOAD)?;
-            }
-            return Ok(());
+            drop(guard);
+            return reload(&s, false);
         }
         _ => {
             help();
             return Err(error("Проверьте команду"));
         }
     }
-    s.save(dir)?;
-    if !window().is_null() {
-        notify(RELOAD)?;
+    #[cfg(feature = "words")]
+    if fresh {
+        s.save_words(dir)?;
     }
-    Ok(())
+    s.save(dir)?;
+    drop(guard);
+    reload(&s, false)
 }
 #[test]
 fn bounds() {
@@ -323,4 +491,49 @@ fn bounds() {
     assert!(number("121", 120).is_err());
     assert_eq!(number("0", 120).unwrap(), 0);
     assert!(boolean("oops").is_err());
+}
+
+#[cfg(all(test, feature = "words", not(feature = "flags")))]
+#[test]
+fn hidden_resident() {
+    let dir = PathBuf::from("target").join(format!("resident-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut s = Settings::start(&dir).unwrap();
+    let root = dir.clone();
+    let initial = s.clone();
+    let worker = thread::spawn(move || unsafe { run_instance(root, initial, &wide(NAME)) });
+    for _ in 0..100 {
+        if !window().is_null() && query(window(), QUERY_REV).is_ok_and(|v| v > 0) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let h = owned().unwrap();
+    assert!(!h.is_null());
+    let old = s.clone();
+    s.enabled = false;
+    s.save(&dir).unwrap();
+    assert!(reload(&old, true).is_err());
+    reload(&s, true).unwrap();
+    fs::write(dir.join("Words.json"), "{").unwrap();
+    let broken = Settings::load(&dir).unwrap();
+    assert!(reload(&broken, true).is_err());
+    assert_eq!(query(h, QUERY_ERR).unwrap(), 1);
+    fs::write(dir.join("Words.json"), "{}").unwrap();
+    let restored = Settings::load(&dir).unwrap();
+    reload(&restored, true).unwrap();
+    for _ in 0..100 {
+        reload(&restored, true).unwrap();
+    }
+    assert_eq!(query(h, QUERY_ERR).unwrap(), 0);
+    notify(EXIT).unwrap();
+    for _ in 0..100 {
+        if worker.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(worker.is_finished());
+    worker.join().unwrap().unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

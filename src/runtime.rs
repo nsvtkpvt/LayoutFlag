@@ -45,6 +45,33 @@ const ROW: u32 = WM_APP + 9;
 const TOGGLE_MODE: u32 = WM_APP + 11;
 #[cfg(not(feature = "gui"))]
 const RELOAD: u32 = WM_APP + 12;
+#[cfg(not(feature = "gui"))]
+use std::sync::atomic::AtomicUsize;
+#[cfg(not(feature = "gui"))]
+const QUERY_REV: u32 = WM_APP + 13;
+#[cfg(not(feature = "gui"))]
+const QUERY_HASH: u32 = WM_APP + 14;
+#[cfg(not(feature = "gui"))]
+const QUERY_ERR: u32 = WM_APP + 15;
+#[cfg(not(feature = "gui"))]
+static REV: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(feature = "gui"))]
+static HASH: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(feature = "gui"))]
+static ERR: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(feature = "gui"))]
+fn applied(s: &Settings, failed: bool) {
+    let status = if failed { 2 } else { 0 };
+    #[cfg(feature = "words")]
+    let status = if !failed && s.dictionary_error.is_some() {
+        1
+    } else {
+        status
+    };
+    HASH.store(s.revision() as usize, Ordering::Relaxed);
+    ERR.store(status, Ordering::Relaxed);
+    REV.fetch_add(1, Ordering::Release);
+}
 static OWNER: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 #[cfg(feature = "flags")]
 static TASKBAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -75,6 +102,12 @@ unsafe extern "system" fn event(
 }
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
     match msg {
+        #[cfg(not(feature = "gui"))]
+        QUERY_REV => REV.load(Ordering::Acquire) as isize,
+        #[cfg(not(feature = "gui"))]
+        QUERY_HASH => HASH.load(Ordering::Relaxed) as isize,
+        #[cfg(not(feature = "gui"))]
+        QUERY_ERR => ERR.load(Ordering::Relaxed) as isize,
         #[cfg(feature = "gui")]
         flag::TRAY => {
             match l as u32 {
@@ -110,6 +143,8 @@ unsafe fn message(h: HWND, s: &str) {
     );
 }
 struct App {
+    #[cfg(feature = "flags")]
+    observed: HWND,
     dir: PathBuf,
     s: Settings,
     h: HWND,
@@ -161,8 +196,10 @@ impl App {
     unsafe fn timer(&mut self, ms: u32) {
         if self.interval != ms {
             KillTimer(self.h, 1);
-            if ms > 0 {
-                SetTimer(self.h, 1, ms, None);
+            if ms > 0 && SetTimer(self.h, 1, ms, None) == 0 {
+                self.interval = 0;
+                post(EXIT, 0, 0);
+                return;
             }
             self.interval = ms;
         }
@@ -170,13 +207,15 @@ impl App {
     #[cfg(feature = "gui")]
     unsafe fn save(&mut self) {
         self.dirty = true;
-        SetTimer(self.h, 2, 350, None);
+        if SetTimer(self.h, 2, 350, None) == 0 {
+            self.flush();
+        }
     }
     #[cfg(feature = "gui")]
     unsafe fn flush(&mut self) {
         KillTimer(self.h, 2);
         if self.dirty {
-            match self.s.save(&self.dir) {
+            match crate::storage::lock(&self.dir).and_then(|_guard| self.s.save(&self.dir)) {
                 Ok(()) => self.dirty = false,
                 Err(e) => message(self.panel, &format!("Настройки не сохранены: {e}")),
             }
@@ -186,7 +225,12 @@ impl App {
         self.win = win;
         self.pid = 0;
         self.tid = GetWindowThreadProcessId(win, &mut self.pid);
-        let path = if self.s.game || (cfg!(feature = "words") && self.s.enabled && self.s.replace) {
+        let path = if (self.s.game && !self.s.games.is_empty())
+            || (cfg!(feature = "words")
+                && self.s.enabled
+                && self.s.replace
+                && !self.s.apps.is_empty())
+        {
             input::path(self.pid).unwrap_or_default()
         } else {
             String::new()
@@ -264,9 +308,13 @@ impl App {
             return;
         }
         let id = GetKeyboardLayout(self.tid) as usize;
+        let automatic = self.observed != win;
+        if id != 0 {
+            self.observed = win;
+        }
         if id != 0 && id != self.layout {
             if self.layout != 0 && self.s.enabled && self.s.sound {
-                let _ = self.player.play(&self.dir, &self.s, false);
+                let _ = self.player.play(&self.dir, &self.s, false, automatic);
             }
             self.layout = id;
             self.lang = flag::language(id as u16);
@@ -359,6 +407,8 @@ impl App {
         if std::env::args_os().any(|a| a == "--settings") {
             post(OPEN, 0, 0);
         }
+        #[cfg(not(feature = "gui"))]
+        applied(&self.s, false);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.hwnd == self.h {
@@ -379,16 +429,24 @@ impl App {
                     EXIT => break,
                     #[cfg(not(feature = "gui"))]
                     RELOAD => {
-                        if let Ok(s) = Settings::load(&self.dir) {
+                        self.input.reset();
+                        if let Ok(s) =
+                            crate::storage::lock(&self.dir).and_then(|_g| Settings::load(&self.dir))
+                        {
                             self.s = s;
                             #[cfg(feature = "flags")]
                             {
                                 self.flags.clear();
+                                self.flags.opacity(self.s.opacity);
                                 self.player = Default::default();
                                 self.tray(false);
                             }
                             self.select(GetForegroundWindow());
                             self.tick();
+                            applied(&self.s, false);
+                        } else {
+                            self.s.replace = false;
+                            applied(&self.s, true);
                         }
                     }
                     #[cfg(all(feature = "flags", not(feature = "gui")))]
@@ -399,7 +457,11 @@ impl App {
                         }
                     }
                     #[cfg(feature = "gui")]
-                    OPEN => self.open()?,
+                    OPEN => {
+                        if let Err(e) = self.open() {
+                            message(self.h, &e.to_string());
+                        }
+                    }
                     #[cfg(feature = "gui")]
                     TOGGLE_MODE => {
                         self.s.enabled = !self.s.enabled;
@@ -408,6 +470,7 @@ impl App {
                         self.tray(false);
                         self.tick();
                         self.save();
+                        self.flush();
                     }
                     #[cfg(feature = "gui")]
                     PREVIEW => self.slider(msg.wParam as i32),
@@ -455,6 +518,16 @@ impl Drop for App {
         }
     }
 }
+fn same_executable(h: HWND) -> io::Result<bool> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        let path = input::path(pid).ok_or_else(|| error("Не удалось проверить путь процесса"))?;
+        let mut current = 0;
+        GetWindowThreadProcessId(h, &mut current);
+        Ok(current == pid && path == std::env::current_exe()?.to_string_lossy().to_lowercase())
+    }
+}
 unsafe fn launch() -> io::Result<()> {
     #[cfg(not(feature = "gui"))]
     let class = wide(env!("EDITION"));
@@ -469,12 +542,12 @@ unsafe fn launch() -> io::Result<()> {
     #[cfg(feature = "gui")]
     if GetLastError() == ERROR_ALREADY_EXISTS {
         let h = FindWindowW(class.as_ptr(), null());
-        if !h.is_null() {
+        if !h.is_null() && same_executable(h)? {
             PostMessageW(h, OPEN, 0, 0);
         } else {
             message(
                 null_mut(),
-                "Другая версия LayoutFlag уже работает. Закройте её через трей.",
+                "Уже запущена другая копия LayoutFlag. Закройте её перед запуском этой версии.",
             );
         }
         CloseHandle(mutex);
@@ -504,7 +577,13 @@ unsafe fn launch() -> io::Result<()> {
     for sub in ["Flags", "Sounds"] {
         std::fs::create_dir_all(dir.join(sub))?;
     }
-    let s = Settings::load(&dir)?;
+    let s = Settings::start(&dir)?;
+    let result = run_instance(dir, s, &class);
+    #[cfg(feature = "gui")]
+    CloseHandle(mutex);
+    result
+}
+unsafe fn run_instance(dir: PathBuf, s: Settings, class: &[u16]) -> io::Result<()> {
     let instance = GetModuleHandleW(null());
     #[cfg(feature = "flags")]
     TASKBAR.store(
@@ -544,6 +623,8 @@ unsafe fn launch() -> io::Result<()> {
     }
     OWNER.store(h, Ordering::Release);
     let mut app = App {
+        #[cfg(feature = "flags")]
+        observed: null_mut(),
         dir,
         s,
         h,
@@ -576,11 +657,16 @@ unsafe fn launch() -> io::Result<()> {
         #[cfg(feature = "gui")]
         dirty: false,
     };
+    #[cfg(feature = "flags")]
+    {
+        if app.flags.popup.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        app.flags.opacity(app.s.opacity);
+    }
     let result = app.run();
     drop(app);
     DestroyWindow(h);
-    #[cfg(feature = "gui")]
-    CloseHandle(mutex);
     result
 }
 #[cfg(feature = "gui")]

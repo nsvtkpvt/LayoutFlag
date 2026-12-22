@@ -60,10 +60,7 @@ fn png(path: &Path) -> Option<Vec<u32>> {
     }
     Some(out)
 }
-fn pixels(dir: &Path, lang: &str) -> Vec<u32> {
-    if let Some(data) = png(&dir.join("Flags").join(format!("{lang}.png"))) {
-        return data;
-    }
+fn pixels(lang: &str) -> Vec<u32> {
     (0..384)
         .map(|i| {
             let x = i % 24;
@@ -140,8 +137,10 @@ impl Drop for Image {
     }
 }
 unsafe fn icon(dir: &Path, lang: &str) -> Image {
-    let mut data = pixels(dir, lang);
-    if !matches!(lang, "ru" | "en") && !dir.join("Flags").join(format!("{lang}.png")).exists() {
+    let decoded = png(&dir.join("Flags").join(format!("{lang}.png")));
+    let fallback = decoded.is_none() && !matches!(lang, "ru" | "en");
+    let mut data = decoded.unwrap_or_else(|| pixels(lang));
+    if fallback {
         let dc = CreateCompatibleDC(null_mut());
         let mut bi = BITMAPINFO::default();
         bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -221,7 +220,6 @@ impl Flags {
             null_mut(),
             null(),
         );
-        SetLayeredWindowAttributes(popup, 0, 254, LWA_ALPHA);
         Self {
             popup,
             owner,
@@ -230,6 +228,10 @@ impl Flags {
             added: false,
             lang: String::new(),
         }
+    }
+    pub unsafe fn opacity(&self, percent: u8) {
+        let alpha = ((u16::from(percent.clamp(15, 100)) * 255 + 50) / 100) as u8;
+        SetLayeredWindowAttributes(self.popup, 0, alpha, LWA_ALPHA);
     }
     pub unsafe fn update(&mut self, dir: &Path, lang: &str, status: &str, reset: bool) {
         let img = self
@@ -249,7 +251,11 @@ impl Flags {
             env!("LAYOUTFLAG_VERSION"),
             lang.to_uppercase()
         ));
-        n.szTip[..label.len()].copy_from_slice(&label);
+        let mut count = (label.len() - 1).min(n.szTip.len() - 1);
+        if count > 0 && (0xd800..=0xdbff).contains(&label[count - 1]) {
+            count -= 1;
+        }
+        n.szTip[..count].copy_from_slice(&label[..count]);
         self.added = Shell_NotifyIconW(
             if self.added && !reset {
                 NIM_MODIFY
@@ -306,6 +312,23 @@ impl Drop for Flags {
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.notify());
             DestroyWindow(self.popup);
+        }
+    }
+}
+#[test]
+fn hidden_opacity() {
+    unsafe {
+        let f = Flags::new(null_mut());
+        assert!(!f.popup.is_null());
+        for (n, want) in [(0, 38), (15, 38), (50, 128), (100, 255)] {
+            f.opacity(n);
+            let mut alpha = 0;
+            let mut flags = 0;
+            assert_ne!(
+                GetLayeredWindowAttributes(f.popup, null_mut(), &mut alpha, &mut flags),
+                0
+            );
+            assert_eq!(alpha, want);
         }
     }
 }

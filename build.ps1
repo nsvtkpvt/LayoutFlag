@@ -5,7 +5,7 @@ try {
     Run-Cargo fmt --all '--' --check
     foreach($edition in 'LayoutFlag','LayoutFlag-Full','LayoutFlag-Flags','LayoutFlag-Words') {
     $features=switch ($edition){'LayoutFlag' {'gui'} 'LayoutFlag-Full' {'flags,words'} 'LayoutFlag-Flags' {'flags'} 'LayoutFlag-Words' {'words'}}
-    $profile=if($edition -eq 'LayoutFlag'){'release'}else{'compact'}
+    $profile='compact'
     Run-Cargo clippy --locked --no-default-features --features $features --all-targets '--' -D warnings
     Run-Cargo test --locked --no-default-features --features $features
     $previous=$env:CARGO_ENCODED_RUSTFLAGS

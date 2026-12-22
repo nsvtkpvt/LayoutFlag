@@ -6,7 +6,7 @@ use std::{
 };
 use windows_sys::Win32::Media::Audio::*;
 
-fn soft() -> Vec<u8> {
+fn soft(auto: bool) -> Vec<u8> {
     let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
     for v in [22050u32, 44100] {
         wav.extend(v.to_le_bytes());
@@ -16,10 +16,17 @@ fn soft() -> Vec<u8> {
     for i in 0..11025 {
         use std::f64::consts::PI;
         let t = i as f64 / 22050.;
+        let (t, hz) = if !auto {
+            (t, 392.)
+        } else if t < 0.25 {
+            (t * 2., 220.)
+        } else {
+            ((t - 0.25) * 2., 330.)
+        };
         let a = (t / 0.042).min(1.);
         let b = ((t - 0.042) / 0.458).max(0.);
         let env = 0.5 * (1. - (PI * a).cos()) * (PI * b / 2.).cos().powi(4);
-        wav.extend(((4600. * env * (2. * PI * 392. * t).sin()) as i16).to_le_bytes());
+        wav.extend(((4600. * env * (2. * PI * hz * t).sin()) as i16).to_le_bytes());
     }
     let size = (wav.len() - 8) as u32;
     wav[4..8].copy_from_slice(&size.to_le_bytes());
@@ -76,11 +83,11 @@ fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
     }
     None
 }
-fn load(dir: &Path, s: &Settings) -> io::Result<Vec<u8>> {
-    let mut wav = if s.tone.is_empty() {
-        soft()
+fn load(dir: &Path, tone: &str, volume: u8, auto: bool) -> io::Result<Vec<u8>> {
+    let mut wav = if tone.is_empty() {
+        soft(auto)
     } else {
-        let file = if s.tone == "@system" {
+        let file = if !auto && tone == "@system" {
             reg_get(
                 r"AppEvents\Schemes\Apps\.Default\SystemAsterisk\.Current",
                 "",
@@ -88,10 +95,10 @@ fn load(dir: &Path, s: &Settings) -> io::Result<Vec<u8>> {
             .ok_or_else(|| error("Нет системного звука"))?
             .into()
         } else {
-            let p = Path::new(&s.tone);
+            let p = Path::new(tone);
             if !matches!(p.components().next(), Some(Component::Normal(_)))
                 || p.components().count() != 1
-                || !s.tone.to_lowercase().ends_with(".wav")
+                || !tone.to_lowercase().ends_with(".wav")
             {
                 return Err(error("Требуется файл WAV"));
             }
@@ -102,36 +109,41 @@ fn load(dir: &Path, s: &Settings) -> io::Result<Vec<u8>> {
         }
         fs::read(file)?
     };
-    scale(&mut wav, s.volume).ok_or_else(|| error("Нужен WAV PCM 8, 16, 24 или 32 бит"))?;
+    scale(&mut wav, volume).ok_or_else(|| error("Нужен WAV PCM 8, 16, 24 или 32 бит"))?;
     Ok(wav)
 }
 #[derive(Default)]
 pub struct Player {
-    cache: Option<(String, u8, Vec<u8>)>,
+    cache: [Option<(String, u8, Vec<u8>)>; 2],
 }
 impl Player {
     pub fn stop(&self) {
-        if self.cache.is_some() {
+        if self.cache.iter().any(Option::is_some) {
             unsafe {
                 PlaySoundW(std::ptr::null(), null_mut(), 0);
             }
         }
     }
-    pub fn play(&mut self, dir: &Path, s: &Settings, refresh: bool) -> io::Result<()> {
-        self.stop();
-        if s.volume == 0 {
+    pub fn play(&mut self, dir: &Path, s: &Settings, refresh: bool, auto: bool) -> io::Result<()> {
+        let (key, volume) = if auto {
+            (&s.auto_tone, s.auto_volume)
+        } else {
+            (&s.tone, s.volume)
+        };
+        if volume == 0 {
             return Ok(());
         }
+        self.stop();
+        let cache = &mut self.cache[auto as usize];
         if refresh
-            || !self
-                .cache
+            || !cache
                 .as_ref()
-                .is_some_and(|(tone, vol, _)| *tone == s.tone && *vol == s.volume)
+                .is_some_and(|(tone, vol, _)| tone == key && *vol == volume)
         {
-            self.cache = Some((s.tone.clone(), s.volume, load(dir, s)?));
+            *cache = Some((key.clone(), volume, load(dir, key, volume, auto)?));
         }
         // Keep the buffer owned until playback has stopped, including on exit.
-        let bytes = &self.cache.as_ref().unwrap().2;
+        let bytes = &cache.as_ref().unwrap().2;
         if unsafe {
             PlaySoundW(
                 bytes.as_ptr().cast(),
@@ -158,7 +170,8 @@ impl Drop for Player {
 }
 #[test]
 fn audio() {
-    let mut data = soft();
+    let mut data = soft(false);
+    assert_ne!(data, soft(true));
     assert_eq!(data.len(), 22094);
     let original = data.clone();
     scale(&mut data, 100).unwrap();

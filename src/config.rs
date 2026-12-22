@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 #[cfg(feature = "words")]
 use std::{collections::HashMap, sync::Arc};
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -77,6 +77,14 @@ pub fn reg_set(path: &str, name: &str, value: Option<&str>) -> io::Result<()> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    ini_rev: Option<u64>,
+    #[cfg(feature = "words")]
+    words_rev: Option<u64>,
+    #[cfg(feature = "words")]
+    pub dictionary_error: Option<String>,
+    pub opacity: u8,
+    pub auto_volume: u8,
+    pub auto_tone: String,
     pub mode: usize,
     pub enabled: bool,
     pub sound: bool,
@@ -97,6 +105,14 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ini_rev: None,
+            #[cfg(feature = "words")]
+            words_rev: None,
+            #[cfg(feature = "words")]
+            dictionary_error: None,
+            opacity: 100,
+            auto_volume: 45,
+            auto_tone: String::new(),
             mode: 0,
             enabled: true,
             sound: false,
@@ -123,47 +139,121 @@ fn paths(s: &str) -> Vec<String> {
         .map(String::from)
         .collect()
 }
-fn text(file: &Path) -> io::Result<String> {
-    Ok(fs::read_to_string(file)?
-        .trim_start_matches('\u{feff}')
-        .to_owned())
-}
-fn write(path: &Path, data: String) -> io::Result<()> {
-    let tmp = path.with_extension("rust.tmp");
-    fs::write(&tmp, data)?;
-    fs::rename(tmp, path)
+use crate::storage::{fingerprint, read, write};
+#[cfg(feature = "words")]
+fn parse_words(data: &str) -> io::Result<Map<String, Value>> {
+    use serde::de::{Deserializer, Error, MapAccess, Visitor};
+    struct Pairs;
+    impl<'de> Visitor<'de> for Pairs {
+        type Value = Map<String, Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("объект со строковыми значениями")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+            let mut out = Map::new();
+            while let Some((key, value)) = input.next_entry::<String, String>()? {
+                if out.insert(key, value.into()).is_some() {
+                    return Err(A::Error::custom("Повтор ключа"));
+                }
+            }
+            Ok(out)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(data.trim_start_matches('\u{feff}'));
+    de.deserialize_map(Pairs)
+        .and_then(|v| de.end().map(|_| v))
+        .map_err(|e| error(format!("Words.json: {e}")))
 }
 impl Settings {
+    #[cfg(not(feature = "gui"))]
+    pub fn revision(&self) -> u64 {
+        let rev = self.ini_rev.unwrap_or_default();
+        #[cfg(feature = "words")]
+        let rev = rev ^ self.words_rev.unwrap_or_default().rotate_left(17);
+        rev
+    }
+    #[cfg(feature = "words")]
+    pub fn check_snapshot(&self, dir: &Path) -> io::Result<()> {
+        if read(&dir.join("LayoutFlag.ini"))?
+            .as_deref()
+            .map(fingerprint)
+            != self.ini_rev
+        {
+            return Err(error("INI изменён. Перечитайте настройки"));
+        }
+        Ok(())
+    }
     pub fn load(dir: &Path) -> io::Result<Self> {
+        Self::read_settings(dir, false)
+    }
+    pub fn start(dir: &Path) -> io::Result<Self> {
+        let _lock = crate::storage::lock(dir)?;
+        Self::read_settings(dir, true)
+    }
+    fn read_settings(dir: &Path, initialize: bool) -> io::Result<Self> {
         let mut s = Self::default();
         #[cfg(feature = "words")]
-        let mut legacy = None;
-        #[cfg(not(feature = "words"))]
+        let mut legacy = Map::new();
         let mut preserve = false;
         let ini = dir.join("LayoutFlag.ini");
-        if ini.try_exists()? {
-            for line in text(&ini)?.lines() {
-                #[cfg(not(feature = "words"))]
-                if preserve || line == "[Words]" {
+        if let Some(data) = read(&ini)? {
+            s.ini_rev = Some(fingerprint(&data));
+            let mut seen = std::collections::BTreeMap::new();
+            for line in data.trim_start_matches('\u{feff}').lines() {
+                if line.trim() == "[Words]" {
                     preserve = true;
                     s.extra.push(line.into());
                     continue;
                 }
-                #[cfg(feature = "words")]
-                if line == "[Words]" {
-                    legacy = Some(Map::new());
+                if preserve {
+                    s.extra.push(line.into());
+                    #[cfg(feature = "words")]
+                    if let Some((k, v)) = line.split_once('=') {
+                        if legacy
+                            .insert(k.trim().to_owned(), Value::String(v.trim().to_owned()))
+                            .is_some()
+                        {
+                            s.dictionary_error = Some("Повтор ключа [Words]".into());
+                        }
+                    }
                     continue;
                 }
                 let Some((k, v)) = line.split_once('=') else {
+                    s.extra.push(line.into());
                     continue;
                 };
-                #[cfg(feature = "words")]
-                if let Some(ref mut m) = legacy {
-                    m.insert(k.trim().to_owned(), Value::String(v.trim().to_owned()));
+                let keys = [
+                    "Mode",
+                    "Enabled",
+                    "Game",
+                    "Games",
+                    "Flip",
+                    "Sound",
+                    "Tone",
+                    "Volume",
+                    "Gap",
+                    "Replace",
+                    "Apps",
+                    "AutoVolume",
+                    "AutoTone",
+                    "Opacity",
+                ];
+                let Some(k) = keys
+                    .into_iter()
+                    .find(|key| key.eq_ignore_ascii_case(k.trim()))
+                else {
+                    s.extra.push(line.into());
                     continue;
+                };
+                let v = v.trim();
+                if seen.insert(k, v).is_some_and(|old| old != v) {
+                    return Err(error(format!("Конфликт параметра {k}")));
                 }
                 let yes = v.eq_ignore_ascii_case("true");
                 match k {
+                    "Opacity" => s.opacity = v.parse().unwrap_or(100).clamp(15, 100),
+                    "AutoVolume" => s.auto_volume = v.parse().unwrap_or(45).min(100),
+                    "AutoTone" => s.auto_tone = v.into(),
                     "Mode" => s.mode = v.parse().unwrap_or(0).min(3),
                     "Enabled" => s.enabled = yes,
                     "Game" => s.game = yes,
@@ -175,31 +265,68 @@ impl Settings {
                     "Gap" => s.gap = v.parse().unwrap_or(12).clamp(0, 120),
                     "Replace" => s.replace = yes,
                     "Apps" => s.apps = paths(v),
-                    _ => s.extra.push(line.into()),
+                    _ => unreachable!(),
                 }
+            }
+            if !seen.contains_key("AutoVolume") {
+                s.auto_volume = s.volume;
             }
         }
         #[cfg(feature = "words")]
         {
             let file = dir.join("Words.json");
-            let new = !file.try_exists()?;
-            let words = if !new {
-                serde_json::from_str(&text(&file)?)
-                    .map_err(|e| error(format!("Words.json: {e}")))?
-            } else {
-                legacy.unwrap_or_else(|| {
-                    serde_json::from_str(include_str!("../default.json")).unwrap()
-                })
+            let result = match read(&file) {
+                Ok(Some(data)) => {
+                    s.words_rev = Some(fingerprint(&data));
+                    parse_words(&data)
+                }
+                Ok(None) if preserve => match s.dictionary_error.take() {
+                    Some(e) => Err(error(e)),
+                    None => Ok(legacy),
+                },
+                Ok(None) if initialize && s.ini_rev.is_none() => {
+                    parse_words(include_str!("../default.json"))
+                }
+                Ok(None) => Err(error(
+                    "Нет Words.json. Восстановите файл или создайте словарь явно",
+                )),
+                Err(e) => Err(e),
             };
-            s.set_words(words)?;
-            if new {
-                s.save_words(dir)?;
+            match result.and_then(|m| s.set_words(m)) {
+                Err(e) => s.dictionary_error = Some(e.to_string()),
+                Ok(()) => {
+                    s.dictionary_error = None;
+                    if initialize && s.words_rev.is_none() {
+                        s.save_words(dir)?;
+                    }
+                }
             }
         }
-        if !ini.try_exists()? {
+        if initialize && s.ini_rev.is_none() {
             s.save(dir)?;
         }
         Ok(s)
+    }
+    #[cfg(feature = "words")]
+    #[cfg(not(feature = "gui"))]
+    pub fn fresh(&self) -> bool {
+        self.ini_rev.is_none() && self.words_rev.is_none()
+    }
+    #[cfg(feature = "words")]
+    pub fn require_words(&self) -> io::Result<()> {
+        match &self.dictionary_error {
+            Some(e) => Err(error(e)),
+            None => Ok(()),
+        }
+    }
+    #[cfg(feature = "words")]
+    pub fn init_words(&mut self, dir: &Path) -> io::Result<()> {
+        if self.words_rev.is_some() || self.extra.iter().any(|l| l.trim() == "[Words]") {
+            return Err(error("Словарь уже существует"));
+        }
+        self.set_words(parse_words(include_str!("../default.json"))?)?;
+        self.dictionary_error = None;
+        self.save_words(dir)
     }
     #[cfg(feature = "words")]
     pub fn set_words(&mut self, words: Map<String, Value>) -> io::Result<()> {
@@ -213,10 +340,10 @@ impl Settings {
                 || val.trim().is_empty()
                 || val.contains(['\0', '\r', '\n'])
             {
-                return Err(error(format!("Проверьте запись: {k}")));
+                return Err(error("Проверьте ключ и текст замены"));
             }
             if lookup.insert(k.to_lowercase(), val.to_owned()).is_some() {
-                return Err(error(format!("Повтор слова: {k}")));
+                return Err(error("Повтор слова без учёта регистра"));
             }
         }
         self.lookup = Arc::new(lookup);
@@ -224,15 +351,41 @@ impl Settings {
         Ok(())
     }
     #[cfg(feature = "words")]
-    pub fn save_words(&self, dir: &Path) -> io::Result<()> {
-        write(
+    pub fn save_words(&mut self, dir: &Path) -> io::Result<()> {
+        self.require_words()?;
+        self.words_rev = Some(write(
             &dir.join("Words.json"),
+            self.words_rev,
             serde_json::to_string_pretty(&*self.words)? + "\n",
-        )
+        )?);
+        Ok(())
     }
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
+    pub fn save(&mut self, dir: &Path) -> io::Result<()> {
         let b = |x: bool| if x { "True" } else { "False" };
-        write(&dir.join("LayoutFlag.ini"),format!("Mode={}\r\nGame={}\r\nGames={}\r\nVolume={}\r\nFlip={}\r\nTone={}\r\nSound={}\r\nEnabled={}\r\nReplace={}\r\nGap={}\r\nApps={}\r\n{}",self.mode,b(self.game),self.games.join("|"),self.volume,b(self.flip),self.tone,b(self.sound),b(self.enabled),b(self.replace),self.gap,self.apps.join("|"),self.extra.join("\r\n")))
+        let data = format!(
+            concat!(
+                "Mode={}\r\nGame={}\r\nGames={}\r\nVolume={}\r\nFlip={}\r\n",
+                "Tone={}\r\nSound={}\r\nEnabled={}\r\nReplace={}\r\nGap={}\r\nApps={}\r\n",
+                "Opacity={}\r\nAutoVolume={}\r\nAutoTone={}\r\n{}"
+            ),
+            self.mode,
+            b(self.game),
+            self.games.join("|"),
+            self.volume,
+            b(self.flip),
+            self.tone,
+            b(self.sound),
+            b(self.enabled),
+            b(self.replace),
+            self.gap,
+            self.apps.join("|"),
+            self.opacity,
+            self.auto_volume,
+            self.auto_tone,
+            self.extra.join("\r\n")
+        );
+        self.ini_rev = Some(write(&dir.join("LayoutFlag.ini"), self.ini_rev, data)?);
+        Ok(())
     }
 }
 #[cfg(feature = "words")]
@@ -240,11 +393,13 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 #[cfg(feature = "words")]
+pub const SEPARATORS: &str = " .,!?;:…()[]{}\"«»";
+#[cfg(feature = "words")]
 pub fn replacement<'a>(
     prefix: &'a str,
     map: &HashMap<String, String>,
 ) -> Option<(&'a str, String)> {
-    let trimmed = prefix.trim_end_matches(|c| " .,!?;:…()[]{}\"«»".contains(c));
+    let trimmed = prefix.trim_end_matches(|c| SEPARATORS.contains(c));
     if trimmed.len() == prefix.len() {
         return None;
     }
@@ -256,6 +411,18 @@ pub fn replacement<'a>(
 #[cfg(all(test, feature = "words"))]
 mod tests {
     use super::*;
+    use std::fs;
+    #[test]
+    fn duplicate_json() {
+        for bad in [
+            r#"{"a":"1","a":"2"}"#,
+            r#"{"a":"1","\u0061":"2"}"#,
+            "{}{}",
+            "[]",
+        ] {
+            assert!(parse_words(bad).is_err());
+        }
+    }
     #[test]
     fn dictionary() {
         let mut s = Settings::default();
@@ -279,15 +446,18 @@ mod tests {
     }
     #[test]
     fn roundtrip() {
-        let d = std::env::current_dir().unwrap().join("target/test-data");
+        let d = std::env::current_dir()
+            .unwrap()
+            .join(format!("target/test-data-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("LayoutFlag.ini"),"Gap=20\nSound=True\nMode=3\nGame=True\nGames=a|b\nApps=f|g\nReplace=True\n[Words]\nя=тест").unwrap();
         let _ = fs::remove_file(d.join("Words.json"));
-        let s = Settings::load(&d).unwrap();
+        let mut s = Settings::start(&d).unwrap();
         assert_eq!(s.lookup["я"], "тест");
         s.save(&d).unwrap();
         assert_eq!(s, Settings::load(&d).unwrap());
         fs::write(d.join("Words.json"), "{").unwrap();
-        assert!(Settings::load(&d).is_err());
+        assert!(Settings::load(&d).unwrap().require_words().is_err());
+        fs::remove_dir_all(d).unwrap();
     }
 }

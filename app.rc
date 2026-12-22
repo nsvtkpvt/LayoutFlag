@@ -42,15 +42,23 @@ BEGIN
     EDITTEXT 104,115,66,267,18,ES_AUTOHSCROLL
     PUSHBUTTON "Папка флагов",105,115,92,102,17
     PUSHBUTTON "Обновить PNG",106,225,92,99,17
-    GROUPBOX "Звук переключения",107,105,125,288,134
-    AUTOCHECKBOX "Воспроизводить при смене раскладки",108,115,141,265,14
-    COMBOBOX 109,115,161,158,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON "Прослушать",110,281,160,100,18
-    LTEXT "Громкость: 45 %",111,115,190,103,14
-    CONTROL "",112,TRACKBAR_CLASS,TBS_NOTICKS | WS_TABSTOP,211,187,170,22
-    PUSHBUTTON "Папка звуков",113,115,218,101,17
-    PUSHBUTTON "Обновить список",114,225,218,111,17
-    LTEXT "Свои файлы: WAV PCM до 10 МБ.",115,115,239,266,17
+    LTEXT "Непрозрачность: 100 %",116,109,134,144,16
+    CONTROL "",117,TRACKBAR_CLASS,TBS_NOTICKS | WS_TABSTOP,247,130,142,22
+    GROUPBOX "Звуки смены раскладки",800,105,6,288,252
+    AUTOCHECKBOX "Воспроизводить при смене раскладки",808,115,22,265,14
+    LTEXT "В активном окне",801,115,43,265,14
+    COMBOBOX 809,115,59,158,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Прослушать",810,281,58,100,18
+    LTEXT "Громкость: 45 %",811,115,84,103,14
+    CONTROL "",812,TRACKBAR_CLASS,TBS_NOTICKS | WS_TABSTOP,211,81,170,22
+    LTEXT "При переходе в другое окно",802,115,111,265,14
+    COMBOBOX 819,115,127,158,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Прослушать",820,281,126,100,18
+    LTEXT "Громкость: 45 %",821,115,152,103,14
+    CONTROL "",822,TRACKBAR_CLASS,TBS_NOTICKS | WS_TABSTOP,211,149,170,22
+    PUSHBUTTON "Папка звуков",813,115,188,101,17
+    PUSHBUTTON "Обновить список",814,225,188,111,17
+    LTEXT "Свои файлы: WAV PCM до 10 МБ. Громкость 0 % отключает выбранный сигнал.",815,115,216,266,35
 
     GROUPBOX "Когда показывать флаг",200,105,6,288,144
     AUTORADIOBUTTON "При наведении на текст (указатель ввода)",201,115,23,270,18,WS_GROUP
@@ -69,7 +77,8 @@ BEGIN
     PUSHBUTTON "Удалить",306,309,184,81,18
     LTEXT "После пробела или пунктуации. Стандартные поля Edit — до 4096 символов. Поиск Windows — в конце запроса до 256 символов. Пароли пропускаются.",307,108,212,282,47
 
-    LTEXT "Всего слов: 0",401,108,10,248,14
+    LTEXT "Всего слов: 0",401,108,10,175,14
+    PUSHBUTTON "Создать словарь",412,285,6,105,18
     CONTROL "",402,WC_LISTVIEW,LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP | WS_BORDER,108,27,282,127
     LTEXT "Исходное слово",403,108,160,133,14
     LTEXT "Замена",404,252,160,130,14

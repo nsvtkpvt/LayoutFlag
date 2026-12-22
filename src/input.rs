@@ -59,6 +59,7 @@ unsafe fn send(h: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
         .then_some(r)
 }
 struct Job {
+    queued: Instant,
     win: usize,
     #[cfg(feature = "words")]
     tid: u32,
@@ -72,7 +73,9 @@ struct Job {
 }
 impl Job {
     unsafe fn active(&self, g: &AtomicUsize) -> bool {
-        g.load(Ordering::Acquire) == self.generation && GetForegroundWindow() as usize == self.win
+        self.queued.elapsed() < Duration::from_millis(500)
+            && g.load(Ordering::Acquire) == self.generation
+            && GetForegroundWindow() as usize == self.win
     }
 }
 #[derive(Clone, Copy)]
@@ -88,6 +91,7 @@ struct Reply {
 #[cfg(feature = "words")]
 #[derive(Default)]
 struct History {
+    replaced: bool,
     field: usize,
     len: Option<usize>,
     pos: usize,
@@ -98,6 +102,10 @@ impl History {
         let changed =
             self.field == field && self.len.is_some_and(|last| last < len) && self.pos < pos;
         *self = Self {
+            replaced: self.replaced
+                && self.field == field
+                && self.len == Some(len)
+                && self.pos == pos,
             field,
             len: Some(len),
             pos,
@@ -108,6 +116,16 @@ impl History {
 #[cfg(feature = "words")]
 unsafe fn classic(j: &Job, g: &AtomicUsize, history: &mut History) -> Option<()> {
     let h = gui(j.tid).hwndFocus;
+    edit_field(j, g, history, h, || gui(j.tid).hwndFocus == h)
+}
+#[cfg(feature = "words")]
+unsafe fn edit_field(
+    j: &Job,
+    g: &AtomicUsize,
+    history: &mut History,
+    h: HWND,
+    focused: impl Fn() -> bool,
+) -> Option<()> {
     let mut pid = 0;
     if h.is_null() || GetWindowThreadProcessId(h, &mut pid) != j.tid || pid != j.pid {
         *history = History::default();
@@ -126,32 +144,143 @@ unsafe fn classic(j: &Job, g: &AtomicUsize, history: &mut History) -> Option<()>
     let len = send(h, WM_GETTEXTLENGTH, 0, 0)?;
     let sel = send(h, EM_GETSEL, 0, 0)?;
     let pos = sel & 65535;
+    let previous = history.replaced.then_some(history.pos);
     if !history.grew(h as usize, len, pos) || pos != sel >> 16 || len > 4096 || pos > len || pos < 2
     {
         return None;
     }
-    let mut buf = vec![0u16; len + 1];
-    if send(h, WM_GETTEXT, len + 1, buf.as_mut_ptr() as isize)? != len {
+    let mut buf = vec![0u16; len + 2];
+    if send(h, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize)? != len {
         return None;
     }
     let prefix = String::from_utf16(&buf[..pos]).ok()?;
+    if let Some(old) = previous {
+        if buf.get(old..pos)?.iter().all(|c| separator(*c)) {
+            history.replaced = true;
+            return None;
+        }
+    }
     let (before, after) = replacement(&prefix, &j.map)?;
     let start = before.encode_utf16().count();
     let val = wide(&after);
+    let mut check = vec![0u16; len + 2];
     if !j.active(g)
-        || gui(j.tid).hwndFocus != h
+        || !focused()
         || send(h, EM_GETSEL, 0, 0)? != sel
-        || send(h, WM_GETTEXTLENGTH, 0, 0)? != len
+        || GetWindowLongW(h, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0
+        || send(h, EM_GETPASSWORDCHAR, 0, 0)? != 0
+        || send(h, WM_GETTEXT, check.len(), check.as_mut_ptr() as isize)? != len
+        || check != buf
+        || send(h, EM_GETSEL, 0, 0)? != sel
+        || !j.active(g)
+        || !focused()
     {
         return None;
     }
     send(h, EM_SETSEL, start, pos as isize)?;
-    if send(h, EM_GETSEL, 0, 0)? == ((pos << 16) | start) && j.active(g) {
+    if send(h, EM_GETSEL, 0, 0)? == ((pos << 16) | start) && focused() {
+        if !j.active(g) {
+            if GetForegroundWindow() as usize == j.win {
+                send(h, EM_SETSEL, pos, pos as isize)?;
+            }
+            return None;
+        }
         send(h, EM_REPLACESEL, 1, val.as_ptr() as isize)?;
+        history.replaced = true;
         history.len = Some(len - pos + start + val.len() - 1);
         history.pos = start + val.len() - 1;
     }
     Some(())
+}
+#[cfg(all(test, feature = "words"))]
+#[test]
+fn hidden_edit() {
+    unsafe {
+        use std::ptr::{null, null_mut};
+        let gen = AtomicUsize::new(1);
+        for (style, selection, focus, expected) in [
+            (0, false, true, true),
+            (ES_PASSWORD, false, true, false),
+            (ES_READONLY, false, true, false),
+            (0, true, true, false),
+            (0, false, false, false),
+        ] {
+            let value = "🙂 foo, ";
+            let end = value.encode_utf16().count();
+            let h = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide(value).as_ptr(),
+                WS_POPUP | style as u32,
+                0,
+                0,
+                200,
+                30,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!h.is_null());
+            let job = Job {
+                queued: Instant::now(),
+                win: GetForegroundWindow() as usize,
+                tid: GetCurrentThreadId(),
+                pid: GetCurrentProcessId(),
+                generation: 1,
+                replace: true,
+                search: false,
+                mode: 0,
+                map: Arc::new(HashMap::from([
+                    ("foo".into(), "bar".into()),
+                    ("bar".into(), "foo".into()),
+                ])),
+            };
+            let mut history = History::default();
+            history.grew(h as usize, 0, 0);
+            send(h, EM_SETSEL, if selection { 0 } else { end }, end as isize).unwrap();
+            let read = || {
+                let mut b = [0u16; 64];
+                send(h, WM_GETTEXT, b.len(), b.as_mut_ptr() as isize).unwrap();
+                decode(&b)
+            };
+            edit_field(&job, &gen, &mut history, h, || focus);
+            if expected {
+                assert_eq!(read(), "🙂 bar, ");
+                assert_ne!(send(h, EM_UNDO, 0, 0), Some(0));
+            }
+            assert_eq!(read(), value);
+            DestroyWindow(h);
+        }
+    }
+}
+#[cfg(feature = "words")]
+fn separator(c: u16) -> bool {
+    char::from_u32(c.into()).is_some_and(|c| SEPARATORS.contains(c))
+}
+#[cfg(feature = "words")]
+unsafe fn at_end(a: &IUIAutomationElement, raw: &BSTR) -> WinResult<bool> {
+    let pattern = a.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+    let ranges = pattern.GetSelection()?;
+    if ranges.Length()? != 1 {
+        return Ok(false);
+    }
+    let range = ranges.GetElement(0)?;
+    if range.CompareEndpoints(
+        TextPatternRangeEndpoint_Start,
+        &range,
+        TextPatternRangeEndpoint_End,
+    )? != 0
+    {
+        return Ok(false);
+    }
+    let doc = pattern.DocumentRange()?;
+    doc.MoveEndpointByRange(
+        TextPatternRangeEndpoint_End,
+        &range,
+        TextPatternRangeEndpoint_Start,
+    )?;
+    Ok(doc.GetText(257)? == *raw)
 }
 #[cfg(feature = "words")]
 unsafe fn search(
@@ -174,20 +303,31 @@ unsafe fn search(
     }
     let raw = vp.CurrentValue()?;
     let n = raw.len();
+    let previous = history.replaced.then_some(history.pos);
     if !history.grew(j.win, n, n) || n > 256 {
         return Ok(());
     }
     let text = raw.to_string();
+    if let Some(old) = previous {
+        if text.encode_utf16().skip(old).all(separator) {
+            history.replaced = true;
+            return Ok(());
+        }
+    }
     let Some((prefix, sub)) = replacement(&text, &j.map) else {
         return Ok(());
     };
     let value = BSTR::from(format!("{prefix}{sub}"));
     if j.active(g)
+        && at_end(a, &raw)?
+        && !a.CurrentIsPassword()?.as_bool()
+        && !vp.CurrentIsReadOnly()?.as_bool()
         && api.CompareElements(a, &api.GetFocusedElement()?)?.as_bool()
         && vp.CurrentValue()? == raw
         && j.active(g)
     {
         vp.SetValue(&value)?;
+        history.replaced = true;
         history.len = Some(value.len());
         history.pos = value.len();
         if j.active(g) && vp.CurrentValue()? == value && a.CurrentHasKeyboardFocus()?.as_bool() {
@@ -199,7 +339,10 @@ unsafe fn search(
                 &range,
                 TextPatternRangeEndpoint_End,
             )?;
-            range.Select()?;
+            if j.active(g) && a.CurrentHasKeyboardFocus()?.as_bool() && vp.CurrentValue()? == value
+            {
+                range.Select()?;
+            }
         }
     }
     Ok(())
@@ -214,6 +357,7 @@ unsafe fn caret(range: &IUIAutomationTextRange) -> Option<POINT> {
     let result = (|| {
         if SafeArrayGetDim(arr) != 1
             || SafeArrayGetElemsize(arr) != 8
+            || SafeArrayGetLBound(arr, 1).ok()? != 0
             || SafeArrayGetUBound(arr, 1).ok()? < 3
         {
             return None;
@@ -267,9 +411,32 @@ unsafe fn field(a: &IUIAutomationElement) -> Option<Field> {
     }
     Some(Field { rect, at })
 }
+unsafe fn automation() -> windows::core::Result<IUIAutomation> {
+    use windows::core::Interface;
+    let api: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+    let options = api.cast::<IUIAutomation2>()?;
+    options.SetConnectionTimeout(500)?;
+    options.SetTransactionTimeout(500)?;
+    Ok(api)
+}
+#[test]
+fn automation_budget() {
+    unsafe {
+        use windows::core::Interface;
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        {
+            let api = automation().unwrap();
+            let options = api.cast::<IUIAutomation2>().unwrap();
+            assert_eq!(options.ConnectionTimeout().unwrap(), 500);
+            assert_eq!(options.TransactionTimeout().unwrap(), 500);
+        }
+        CoUninitialize();
+    }
+}
 unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<AtomicUsize>) {
     let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
     let mut api: Option<IUIAutomation> = None;
+    let mut retry = Instant::now();
     #[cfg(feature = "words")]
     let mut history = History::default();
     #[cfg(feature = "words")]
@@ -290,12 +457,14 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                 classic(&j, &gen, &mut history);
             }
             if j.mode != 0 || (j.search && j.replace) {
-                if api.is_none() {
-                    api = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+                if ok && api.is_none() && Instant::now() >= retry {
+                    api = automation().ok();
+                    retry = Instant::now() + Duration::from_secs(5);
                 }
                 if let Some(ui) = &api {
                     if let Ok(a) = ui.GetFocusedElement() {
-                        if a.CurrentProcessId().ok() == Some(j.pid as i32)
+                        if j.active(&gen)
+                            && a.CurrentProcessId().ok() == Some(j.pid as i32)
                             && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
                         {
                             #[cfg(feature = "words")]
@@ -329,6 +498,7 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
 }
 #[derive(Default)]
 pub struct Input {
+    worker: Option<std::thread::JoinHandle<()>>,
     channel: Option<(mpsc::SyncSender<Job>, mpsc::Receiver<Reply>)>,
     busy: bool,
     focus: Option<Reply>,
@@ -338,6 +508,21 @@ pub struct Input {
     changed: bool,
     pub allowed: bool,
     search: bool,
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.reset();
+        self.channel = None;
+        if let Some(worker) = self.worker.take() {
+            let start = Instant::now();
+            while !worker.is_finished() && start.elapsed() < Duration::from_millis(250) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
+    }
 }
 impl Input {
     pub fn reset(&mut self) {
@@ -350,8 +535,8 @@ impl Input {
     #[cfg(feature = "words")]
     pub fn select(&mut self, s: &Settings, path: &str) {
         self.reset();
-        self.allowed = s.replace && listed(&s.apps, path);
-        self.search = path == search_path().to_lowercase();
+        self.allowed = s.replace && s.dictionary_error.is_none() && listed(&s.apps, path);
+        self.search = self.allowed && path == search_path().to_lowercase();
     }
     #[cfg(feature = "words")]
     pub fn dirty(&mut self) {
@@ -372,6 +557,7 @@ impl Input {
             let h = info.hwndCaret;
             if !h.is_null()
                 && h == info.hwndFocus
+                && info.rcCaret.bottom > info.rcCaret.top
                 && GetWindowLongW(h, GWL_STYLE) & ES_READONLY == 0
             {
                 let r = info.rcCaret;
@@ -398,18 +584,33 @@ impl Input {
             let (tx, rx) = mpsc::sync_channel(1);
             let (out, answer) = mpsc::channel();
             let g = self.gen.clone();
-            std::thread::Builder::new()
+            let worker = std::thread::Builder::new()
                 .name("LayoutFlag.UIA".into())
                 .spawn(move || work(rx, out, g))
                 .ok()?;
             self.channel = Some((tx, answer));
+            self.worker = Some(worker);
         }
         let (tx, rx) = self.channel.as_ref()?;
-        if let Ok(r) = rx.try_recv() {
-            self.busy = false;
-            if r.generation == generation {
-                self.focus = Some(r);
+        match rx.try_recv() {
+            Ok(r) => {
+                self.busy = false;
+                if r.generation == generation
+                    && self
+                        .last
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+                {
+                    self.focus = Some(r);
+                }
             }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.channel = None;
+                self.busy = false;
+                self.focus = None;
+                self.gen.fetch_add(1, Ordering::Release);
+                return native;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
         }
         let mut li = LASTINPUTINFO {
             cbSize: size_of::<LASTINPUTINFO>() as u32,
@@ -430,6 +631,7 @@ impl Input {
         {
             self.busy = tx
                 .try_send(Job {
+                    queued: Instant::now(),
                     win: win as usize,
                     #[cfg(feature = "words")]
                     tid,

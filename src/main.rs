@@ -6,6 +6,7 @@ mod config;
 mod flag;
 mod input;
 mod runtime;
+mod storage;
 #[cfg(not(feature = "gui"))]
 fn main() -> std::io::Result<()> {
     runtime::cli::main()

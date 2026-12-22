@@ -10,7 +10,7 @@ unsafe extern "system" fn dialog(_: HWND, msg: u32, w: usize, l: isize) -> isize
         WM_COMMAND => {
             let id = w & 65535;
             let cmd = w >> 16;
-            if cmd == 0 || (cmd == 1 && matches!(id, 10 | 109)) {
+            if cmd == 0 || (cmd == 1 && matches!(id, 10 | 809 | 819)) {
                 post(CONTROL, id, cmd as isize);
             }
         }
@@ -139,6 +139,39 @@ unsafe fn page(h: HWND, index: i32) {
         item = GetWindow(item, GW_HWNDNEXT);
     }
 }
+#[test]
+fn hidden_controls() {
+    const TBM_GETPOS: u32 = WM_USER;
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        });
+        let h = CreateDialogParamW(
+            GetModuleHandleW(null()),
+            100usize as *const u16,
+            null_mut(),
+            Some(dialog),
+            0,
+        );
+        assert!(!h.is_null());
+        for id in [117, 412, 808, 809, 810, 812, 819, 820, 822] {
+            assert!(!GetDlgItem(h, id).is_null(), "{id}");
+        }
+        send(h, 117, TBM_SETRANGEMIN, 1, 15);
+        send(h, 117, TBM_SETRANGEMAX, 1, 100);
+        for (n, result) in [(0, 15), (15, 15), (50, 50), (101, 100)] {
+            send(h, 117, TBM_SETPOS, 1, n);
+            assert_eq!(send(h, 117, TBM_GETPOS, 0, 0), result);
+        }
+        for (id, pos) in [(812, 20), (822, 80)] {
+            send(h, id, TBM_SETPOS, 1, pos);
+        }
+        assert_eq!(send(h, 812, TBM_GETPOS, 0, 0), 20);
+        assert_eq!(send(h, 822, TBM_GETPOS, 0, 0), 80);
+        DestroyWindow(h);
+    }
+}
 impl App {
     unsafe fn sounds(&mut self) {
         let h = self.panel;
@@ -146,7 +179,7 @@ impl App {
         if let Ok(entries) = fs::read_dir(self.dir.join("Sounds")) {
             for file in entries.flatten() {
                 let name = file.file_name().to_string_lossy().to_string();
-                if name.to_lowercase().ends_with(".wav") {
+                if name.to_lowercase().ends_with(".wav") && file.path().is_file() {
                     self.tones.push(name);
                 }
             }
@@ -155,16 +188,31 @@ impl App {
         if !self.tones.contains(&self.s.tone) {
             self.tones.push(self.s.tone.clone());
         }
-        send(h, 109, CB_RESETCONTENT, 0, 0);
+        if !self.tones.contains(&self.s.auto_tone) {
+            self.tones.push(self.s.auto_tone.clone());
+        }
+        send(h, 809, CB_RESETCONTENT, 0, 0);
+        send(h, 819, CB_RESETCONTENT, 0, 0);
         for (i, key) in self.tones.iter().enumerate() {
             let name = match i {
                 0 => "Мягкий сигнал",
                 1 => "Системный сигнал",
                 _ => key,
             };
-            send(h, 109, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+            send(h, 809, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
             if *key == self.s.tone {
-                send(h, 109, CB_SETCURSEL, i, 0);
+                send(h, 809, CB_SETCURSEL, i, 0);
+            }
+            if i != 1 {
+                let name = if i == 0 {
+                    "Двойной сигнал"
+                } else {
+                    key
+                };
+                let index = send(h, 819, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+                if *key == self.s.auto_tone {
+                    send(h, 819, CB_SETCURSEL, index as usize, 0);
+                }
             }
         }
     }
@@ -202,6 +250,21 @@ impl App {
         send(h, 402, WM_SETREDRAW, 1, 0);
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(GetDlgItem(h, 402), null(), 1);
         label(h, 401, &format!("Всего слов: {}", self.s.words.len()));
+        let ready = self.s.dictionary_error.is_none();
+        if !ready {
+            label(h, 401, "Словарь недоступен");
+        }
+        for id in [301, 407, 408, 409, 412] {
+            EnableWindow(
+                GetDlgItem(h, id),
+                i32::from(match id {
+                    412 => !ready,
+                    408 | 409 => false,
+                    _ => ready,
+                }),
+            );
+        }
+        CheckDlgButton(h, 301, u32::from(ready && self.s.replace));
         self.selected = None;
         label(h, 405, "");
         label(h, 406, "");
@@ -218,7 +281,13 @@ impl App {
             LVNI_SELECTED as isize,
         );
         self.selected = usize::try_from(index).ok();
-        if let Some((k, v)) = self.s.words.iter().nth(index as usize) {
+        for id in [408, 409] {
+            EnableWindow(
+                GetDlgItem(self.panel, id),
+                i32::from(self.selected.is_some()),
+            );
+        }
+        if let Some((k, v)) = self.selected.and_then(|i| self.s.words.iter().nth(i)) {
             label(self.panel, 405, k);
             label(self.panel, 406, v.as_str().unwrap_or_default());
         }
@@ -246,13 +315,14 @@ impl App {
         SendMessageW(h, WM_SETICON, ICON_BIG as usize, icon as isize);
         SendMessageW(h, WM_SETICON, ICON_SMALL as usize, icon as isize);
         for title in [
-            "Флаг и звук",
+            "Флаг",
             "Ввод",
             "Автозамена",
             "Словарь",
             "Игры",
             "Windows",
             "Задержка",
+            "Звуки",
         ] {
             send(h, 10, LB_ADDSTRING, 0, wide(title).as_ptr() as isize);
         }
@@ -260,7 +330,7 @@ impl App {
         page(h, 0);
         for (id, val) in [
             (101, self.s.flip),
-            (108, self.s.sound),
+            (808, self.s.sound),
             (301, self.s.replace),
             (501, self.s.game),
             (601, reg_get(RUN, "LayoutFlag").as_deref() == Some(&boot())),
@@ -268,12 +338,20 @@ impl App {
             CheckDlgButton(h, id, val as u32);
         }
         CheckRadioButton(h, 201, 204, 201 + self.s.mode as i32);
-        for (id, max, v) in [(103, 120, self.s.gap), (112, 100, self.s.volume as i32)] {
+        send(h, 117, TBM_SETRANGEMIN, 1, 15);
+        for (id, max, v) in [
+            (103, 120, self.s.gap),
+            (812, 100, self.s.volume as i32),
+            (822, 100, self.s.auto_volume as i32),
+            (117, 100, self.s.opacity as i32),
+        ] {
             send(h, id, TBM_SETRANGEMAX, 1, max);
             send(h, id, TBM_SETPOS, 1, v as isize);
         }
         label(h, 102, &format!("Отступ: {} пикс.", self.s.gap));
-        label(h, 111, &format!("Громкость: {} %", self.s.volume));
+        label(h, 811, &format!("Громкость: {} %", self.s.volume));
+        label(h, 821, &format!("Громкость: {} %", self.s.auto_volume));
+        label(h, 116, &format!("Непрозрачность: {} %", self.s.opacity));
         label(h, 104, "Наведите мышь для проверки флага");
         label(h, 206, "Щёлкните для проверки ввода");
         self.sounds();
@@ -318,9 +396,21 @@ impl App {
                 self.preview = Some(Instant::now());
                 self.tick();
             }
-            112 => {
-                self.s.volume = pos.clamp(0, 100) as u8;
-                label(h, 111, &format!("Громкость: {pos} %"));
+            117 => {
+                self.s.opacity = pos.clamp(15, 100) as u8;
+                self.flags.opacity(self.s.opacity);
+                label(h, 116, &format!("Непрозрачность: {} %", self.s.opacity));
+                self.preview = Some(Instant::now());
+                self.tick();
+            }
+            812 | 822 => {
+                let vol = pos.clamp(0, 100) as u8;
+                if id == 812 {
+                    self.s.volume = vol
+                } else {
+                    self.s.auto_volume = vol
+                }
+                label(h, id - 1, &format!("Громкость: {vol} %"));
             }
             _ => return,
         }
@@ -369,7 +459,11 @@ impl App {
         }
         let mut next = self.s.clone();
         next.set_words(words)?;
-        next.save_words(&self.dir)?;
+        {
+            let _guard = crate::storage::lock(&self.dir)?;
+            next.check_snapshot(&self.dir)?;
+            next.save_words(&self.dir)?;
+        }
         self.s = next;
         self.grid();
         self.select(GetForegroundWindow());
@@ -397,14 +491,14 @@ impl App {
                 return Ok(());
             }
             101 => self.s.flip = checked(),
-            105 | 113 | 410 => {
+            105 | 813 | 410 => {
                 return open_path(
                     h,
                     &self
                         .dir
                         .join(match id {
                             105 => "Flags",
-                            113 => "Sounds",
+                            813 => "Sounds",
                             _ => "",
                         })
                         .to_string_lossy(),
@@ -415,20 +509,29 @@ impl App {
                 self.tray(false);
                 return Ok(());
             }
-            108 => {
+            808 => {
                 self.s.sound = checked();
                 if !self.s.sound {
                     self.player.stop();
                 }
             }
-            109 => {
-                let i = send(h, 109, CB_GETCURSEL, 0, 0) as usize;
+            809 | 819 => {
+                let Ok(mut i) = usize::try_from(send(h, id, CB_GETCURSEL, 0, 0)) else {
+                    return Ok(());
+                };
+                if id == 819 && i > 0 {
+                    i += 1;
+                }
                 if let Some(name) = self.tones.get(i) {
-                    self.s.tone = name.clone();
+                    if id == 819 {
+                        self.s.auto_tone = name.clone()
+                    } else {
+                        self.s.tone = name.clone()
+                    }
                 }
             }
-            110 => return self.player.play(&self.dir, &self.s, true),
-            114 => {
+            810 | 820 => return self.player.play(&self.dir, &self.s, true, id == 820),
+            814 => {
                 self.sounds();
                 return Ok(());
             }
@@ -458,13 +561,28 @@ impl App {
                 list(h, lb, paths);
             }
             407..=409 => return self.edit(id),
-            411 => {
-                let loaded = Settings::load(&self.dir)?;
-                self.s.lookup = loaded.lookup;
-                self.s.words = loaded.words;
+            411 | 412 => {
+                if id == 412 && !confirm(h, "Создать Words.json со стандартными словами?")
+                {
+                    return Ok(());
+                }
+                self.flush();
+                if self.dirty {
+                    return Err(error("Сначала сохраните настройки"));
+                }
+                self.input.reset();
+                {
+                    let _guard = crate::storage::lock(&self.dir)?;
+                    self.s.check_snapshot(&self.dir)?;
+                    let mut loaded = Settings::load(&self.dir)?;
+                    if id == 412 {
+                        loaded.init_words(&self.dir)?;
+                    }
+                    self.s = loaded;
+                }
                 self.grid();
                 self.select(GetForegroundWindow());
-                return Ok(());
+                return self.s.require_words();
             }
             601 => {
                 let value = boot();
@@ -524,6 +642,7 @@ impl App {
         self.select(GetForegroundWindow());
         self.tick();
         self.save();
+        self.flush();
         Ok(())
     }
 }
