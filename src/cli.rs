@@ -71,11 +71,10 @@ pub(super) fn tray_action(action: TrayAction, dir: &std::path::Path) -> io::Resu
                 .spawn()?;
         }
         TrayAction::Console => {
-            Command::new(system().join("System32/cmd.exe"))
-                .current_dir(dir)
-                .args(["/d", "/k", "echo", concat!(env!("EDITION"), ".exe"), "help"])
-                .creation_flags(CREATE_NEW_CONSOLE)
-                .spawn()?;
+            let handle = open_console(dir, false)?;
+            unsafe {
+                CloseHandle(handle);
+            }
         }
         TrayAction::Command(args) => {
             // reload waits for our message loop, so never wait on the UI thread.
@@ -95,6 +94,66 @@ pub(super) fn tray_action(action: TrayAction, dir: &std::path::Path) -> io::Resu
         }
     }
     Ok(())
+}
+#[cfg(feature = "flags")]
+fn open_console(dir: &std::path::Path, hidden: bool) -> io::Result<HANDLE> {
+    use std::os::windows::ffi::OsStrExt;
+    let cmd = system().join("System32/cmd.exe");
+    let encode = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    // A background instance has no console. Let Windows create all three
+    // standard handles instead of passing the resident's streams to cmd.
+    let mut line = wide(concat!(
+        "cmd.exe /d /k title ",
+        env!("EDITION"),
+        " & echo ",
+        env!("EDITION"),
+        ".exe help"
+    ));
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: if hidden { STARTF_USESHOWWINDOW } else { 0 },
+        wShowWindow: SW_HIDE as u16,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        if CreateProcessW(
+            encode(&cmd).as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NEW_CONSOLE,
+            null(),
+            encode(dir).as_ptr(),
+            &startup,
+            &mut info,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        CloseHandle(info.hThread);
+        Ok(info.hProcess)
+    }
+}
+#[cfg(all(test, feature = "flags"))]
+#[test]
+fn console_stays_open() {
+    let dir = env::current_dir()
+        .unwrap()
+        .join(format!("target/console test {}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let h = open_console(&dir, true).unwrap();
+    unsafe {
+        let result = WaitForSingleObject(h, 750);
+        if result == WAIT_TIMEOUT {
+            TerminateProcess(h, 0);
+            WaitForSingleObject(h, 2000);
+        }
+        CloseHandle(h);
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(result, WAIT_TIMEOUT);
+    }
 }
 #[cfg(all(test, feature = "flags"))]
 #[test]
