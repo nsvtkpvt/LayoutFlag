@@ -1,4 +1,6 @@
 use super::*;
+#[path = "console_menu.rs"]
+mod menu;
 use std::{env, fs, process::Command, thread, time::Duration};
 #[cfg(not(test))]
 const NAME: &str = env!("EDITION");
@@ -96,39 +98,15 @@ pub(super) fn tray_action(action: TrayAction, dir: &std::path::Path) -> io::Resu
     Ok(())
 }
 #[cfg(feature = "flags")]
-fn console_environment(exe: &std::path::Path) -> io::Result<Vec<u16>> {
-    use std::os::windows::ffi::OsStrExt;
-    let name = exe.file_name().ok_or_else(|| error("Нет имени EXE"))?;
-    // Keep the filename out of cmd's command line: even %PATH% can be a
-    // literal part of a filename. Only the child sees the added variable.
-    let mut vars: Vec<_> = env::vars_os()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case("LAYOUTFLAG_EXE"))
-        .collect();
-    vars.push(("LAYOUTFLAG_EXE".into(), name.to_owned()));
-    vars.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
-    let mut block = Vec::new();
-    for (key, value) in vars {
-        block.extend(key.encode_wide());
-        block.push(b'=' as u16);
-        block.extend(value.encode_wide());
-        block.push(0);
-    }
-    block.push(0);
-    Ok(block)
-}
-#[cfg(feature = "flags")]
 fn open_console(dir: &std::path::Path, hidden: bool) -> io::Result<HANDLE> {
     use std::os::windows::ffi::OsStrExt;
-    let cmd = system().join("System32/cmd.exe");
+    let exe = env::current_exe()?;
     let encode = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    // A background instance has no console. Let Windows create all three
-    // standard handles instead of passing the resident's streams to cmd.
-    let environment = console_environment(&env::current_exe()?)?;
-    let mut line = wide(concat!(
-        "cmd.exe /d /v:off /k title ",
-        env!("EDITION"),
-        r#" & echo ".\%LAYOUTFLAG_EXE%" help"#
-    ));
+    // Windows supplies fresh console handles. No shell interprets the path.
+    let mut line = encode(&exe);
+    line.pop();
+    line.insert(0, b'"' as u16);
+    line.extend("\" menu\0".encode_utf16());
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         dwFlags: if hidden { STARTF_USESHOWWINDOW } else { 0 },
@@ -138,13 +116,13 @@ fn open_console(dir: &std::path::Path, hidden: bool) -> io::Result<HANDLE> {
     let mut info = PROCESS_INFORMATION::default();
     unsafe {
         if CreateProcessW(
-            encode(&cmd).as_ptr(),
+            encode(&exe).as_ptr(),
             line.as_mut_ptr(),
             null(),
             null(),
             0,
-            CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
-            environment.as_ptr().cast(),
+            CREATE_NEW_CONSOLE,
+            null(),
             encode(dir).as_ptr(),
             &startup,
             &mut info,
@@ -154,25 +132,6 @@ fn open_console(dir: &std::path::Path, hidden: bool) -> io::Result<HANDLE> {
         }
         CloseHandle(info.hThread);
         Ok(info.hProcess)
-    }
-}
-#[cfg(all(test, feature = "flags"))]
-#[test]
-fn console_stays_open() {
-    let dir = env::current_dir()
-        .unwrap()
-        .join(format!("target/console test {}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let h = open_console(&dir, true).unwrap();
-    unsafe {
-        let result = WaitForSingleObject(h, 750);
-        if result == WAIT_TIMEOUT {
-            TerminateProcess(h, 0);
-            WaitForSingleObject(h, 2000);
-        }
-        CloseHandle(h);
-        fs::remove_dir(&dir).unwrap();
-        assert_eq!(result, WAIT_TIMEOUT);
     }
 }
 #[cfg(all(test, feature = "flags"))]
@@ -412,6 +371,7 @@ fn editor_contract() {
     }
 }
 fn help() {
+    println!("menu — открыть меню управления");
     println!("{NAME} v{}\nstart | run | stop | status | reload | show | enable on/off\ngame on/off | games add/remove EXE | startup on/off\nhotkeys | advanced | registry toggle/response | delay [0..2000]",env!("LAYOUTFLAG_VERSION"));
     #[cfg(feature = "flags")]
     println!("mode 0..3 | gap 0..120 | flip on/off | preview | sound on/off | volume 0..100 | tone soft/system/FILE.wav | play");
@@ -419,12 +379,18 @@ fn help() {
     println!("replace on/off | apps add/remove EXE | search on/off | words [init] | put KEY VALUE | edit OLD NEW VALUE | delete KEY");
 }
 pub fn main() -> io::Result<()> {
-    let exe = env::current_exe()?;
-    let dir = exe.parent().unwrap();
     let args: Vec<_> = env::args().skip(1).collect();
     let a: Vec<_> = args.iter().map(String::as_str).collect();
+    if a == ["menu"] || (a.is_empty() && !owned()?.is_null()) {
+        return menu::run();
+    }
+    dispatch(&a)
+}
+fn dispatch(a: &[&str]) -> io::Result<()> {
+    let exe = env::current_exe()?;
+    let dir = exe.parent().unwrap();
     let boot = format!("\"{}\" start", exe.display());
-    match a.as_slice() {
+    match a {
         ["help" | "--help" | "-h"] => {
             help();
             return Ok(());
@@ -593,7 +559,8 @@ pub fn main() -> io::Result<()> {
         _ => {}
     }
     if a.iter().any(|v| v.contains(['\r', '\n']))
-        || (!matches!(a.first(), Some(&"put" | &"edit")) && a.iter().any(|v| v.contains('|')))
+        || (!matches!(a.first(), Some(&"put" | &"insert" | &"edit"))
+            && a.iter().any(|v| v.contains('|')))
     {
         return Err(error("Недопустимый символ"));
     }
@@ -610,7 +577,7 @@ pub fn main() -> io::Result<()> {
             }
         };
     }
-    let readonly = matches!(a.as_slice(), ["words"] | ["play"]);
+    let readonly = matches!(a, ["words"] | ["play"]);
     let guard = if readonly {
         None
     } else {
@@ -627,7 +594,7 @@ pub fn main() -> io::Result<()> {
         s.dictionary_error = None;
         s.set_words(serde_json::from_str(include_str!("../default.json"))?)?;
     }
-    match a.as_slice() {
+    match a {
         ["enable", v] => s.enabled = boolean(v)?,
         ["game", v] => s.game = boolean(v)?,
         ["games", op, file] => list(&mut s.games, op, file)?,
@@ -694,17 +661,20 @@ pub fn main() -> io::Result<()> {
             return reload(&s, false);
         }
         #[cfg(feature = "words")]
-        ["put", _, _] | ["edit", _, _, _] | ["delete", _] => {
+        ["put" | "insert", _, _] | ["edit", _, _, _] | ["delete", _] => {
             s.require_words()?;
             let mut m = (*s.words).clone();
-            match a.as_slice() {
-                ["put", k, v] => {
+            match a {
+                ["put" | "insert", k, v] => {
                     let lower = k.to_lowercase();
                     let key = m
                         .keys()
                         .find(|old| old.to_lowercase() == lower)
                         .cloned()
                         .unwrap_or_else(|| k.to_string());
+                    if a[0] == "insert" && m.contains_key(&key) {
+                        return Err(error("Ключ уже существует. Выберите «Изменить запись»."));
+                    }
                     if key != *k {
                         drop(guard.take());
                         confirm(&format!("Обновить «{key}», сохранив написание и позицию?"))?;
@@ -779,20 +749,6 @@ fn status_does_not_mix_revisions() {
     })
     .is_err());
     assert_eq!(rev, 12);
-}
-#[cfg(feature = "flags")]
-#[test]
-fn renamed_console_hint() {
-    let path = std::path::Path::new(r"C:\Test\Копия & 100% !.exe");
-    let block = console_environment(path).unwrap();
-    let text = String::from_utf16(&block).unwrap();
-    assert!(text.ends_with("\0\0"));
-    assert_eq!(
-        text.split('\0')
-            .filter(|s| s.starts_with("LAYOUTFLAG_EXE="))
-            .collect::<Vec<_>>(),
-        ["LAYOUTFLAG_EXE=Копия & 100% !.exe"]
-    );
 }
 #[test]
 fn bounds() {

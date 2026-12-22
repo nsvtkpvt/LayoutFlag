@@ -43,6 +43,57 @@ impl Drop for Copy {
     }
 }
 #[test]
+fn menu_navigation() {
+    let d = Copy::new("menu");
+    let mut keys = String::from("99\n2\n");
+    #[cfg(feature = "flags")]
+    keys.push_str("3\n2\n121\n2\n36\n0\n");
+    #[cfg(feature = "words")]
+    keys.push_str(if cfg!(feature = "flags") {
+        "4\n"
+    } else {
+        "3\n"
+    });
+    #[cfg(feature = "words")]
+    keys.push_str("4\nTestMenu\nпервый текст\n4\nTestMenu\nвторой текст\n6\nTestMenu\nнет\n0\n");
+    keys.push_str(if cfg!(all(feature = "words", feature = "flags")) {
+        "5\n"
+    } else {
+        "4\n"
+    });
+    keys.push_str("1\n0\n0\n");
+    let mut child = d.spawn(&["menu"]);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(keys.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success() && text.contains("Выберите номер"));
+    assert_eq!(text.contains("Флаги и звук"), cfg!(feature = "flags"));
+    assert_eq!(
+        text.contains("Автозамена и словарь"),
+        cfg!(feature = "words")
+    );
+    assert!(d.ini().contains("Enabled=False") && d.ini().contains("Game=True"));
+    #[cfg(feature = "flags")]
+    assert!(d.ini().contains("Gap=36") && text.contains("Недопустимое число"));
+    #[cfg(feature = "words")]
+    {
+        let json = fs::read_to_string(d.0.join("Words.json")).unwrap();
+        assert!(json.contains("первый текст") && !json.contains("второй текст"));
+        assert!(text.contains("Ключ уже существует"));
+    }
+}
+#[test]
+fn menu_eof_does_not_create_files() {
+    let d = Copy::new("menu-eof");
+    d.run(&["menu"], "", true);
+    assert!(!d.0.join("LayoutFlag.ini").exists() && !d.0.join("Words.json").exists());
+}
+#[test]
 fn invalid_ini_is_preserved() {
     let d = Copy::new("bad-ini");
     let path = d.0.join("LayoutFlag.ini");
