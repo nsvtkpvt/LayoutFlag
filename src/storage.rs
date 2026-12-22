@@ -36,10 +36,44 @@ fn stale_write() {
     let path = d.join("sample.ini");
     let g = lock(&d).unwrap();
     let rev = write(&path, None, "first".into()).unwrap();
+    let original = File::open(&path).unwrap();
+    write(&path, Some(rev), "first".into()).unwrap();
     fs::write(&path, "other").unwrap();
+    let mut observed = String::new();
+    std::io::Read::read_to_string(&mut &original, &mut observed).unwrap();
+    assert_eq!(observed, "other"); // same file, not a replacement with identical bytes
+    drop(original);
+    assert!(write(&path, Some(rev), "first".into()).is_err());
     assert!(write(&path, Some(rev), "mine".into()).is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), "other");
     assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+    drop(g);
+    fs::remove_dir_all(d).unwrap();
+}
+#[test]
+#[ignore = "manual profile comparison"]
+fn profile_save() {
+    let d = std::path::PathBuf::from("target").join(format!("save-{}", std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let path = d.join("sample.ini");
+    let g = lock(&d).unwrap();
+    let mut rev = write(&path, None, "x".repeat(1024)).unwrap();
+    for changed in [false, true] {
+        let mut times = Vec::new();
+        for i in 0..=200 {
+            let data = if changed && i % 2 == 0 { "y" } else { "x" }.repeat(1024);
+            let t = Instant::now();
+            rev = write(&path, Some(rev), data).unwrap();
+            if i > 0 {
+                times.push(t.elapsed().as_nanos())
+            }
+        }
+        times.sort_unstable();
+        println!(
+            "save changed={changed} ns min={} median={} p95={} max={}",
+            times[0], times[99], times[189], times[199]
+        );
+    }
     drop(g);
     fs::remove_dir_all(d).unwrap();
 }
@@ -56,6 +90,11 @@ pub fn write(path: &Path, expected: Option<u64>, data: String) -> io::Result<u64
         io::Write,
         sync::atomic::{AtomicUsize, Ordering},
     };
+    let revision = fingerprint(&data);
+    // On a sharing violation fall through to the normal bounded retry path.
+    if expected == Some(revision) && matches!(read(path), Ok(Some(current)) if current == data) {
+        return Ok(revision);
+    }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let tmp = path.with_extension(format!(
         "{}.{}.tmp",
@@ -84,7 +123,7 @@ pub fn write(path: &Path, expected: Option<u64>, data: String) -> io::Result<u64
                 Err(e) => return Err(e),
             }
         }
-        Ok(fingerprint(&data))
+        Ok(revision)
     })();
     if result.is_err() {
         let _ = fs::remove_file(tmp);

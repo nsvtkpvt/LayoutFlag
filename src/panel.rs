@@ -14,7 +14,7 @@ unsafe extern "system" fn dialog(_: HWND, msg: u32, w: usize, l: isize) -> isize
         WM_COMMAND => {
             let id = w & 65535;
             let cmd = w >> 16;
-            if cmd == 0 || (cmd == 1 && matches!(id, 10 | 809 | 819)) {
+            if cmd == 0 || (cmd == 1 && matches!(id, 10 | 109)) {
                 post(CONTROL, id, cmd as isize);
             }
         }
@@ -168,17 +168,12 @@ fn hidden_reload() {
         fs::write(&ini, "Mode=1\nMode=2").unwrap();
         assert!(app.read_panel(false).is_err());
         assert!(app.dirty);
-        fs::write(
-            &ini,
-            "Replace=True\nOpacity=55\nAutoTone=@system\nAutoVolume=31",
-        )
-        .unwrap();
+        fs::write(&ini, "Replace=True\nGap=55\nVolume=31").unwrap();
         fs::remove_file(&words).unwrap();
         app.read_panel(false).unwrap();
         assert!(!app.dirty);
-        assert_eq!(send(h, 117, WM_USER, 0, 0), 55);
-        assert_eq!(send(h, 822, WM_USER, 0, 0), 31);
-        assert_eq!(send(h, 819, CB_GETCURSEL, 0, 0), 0);
+        assert_eq!(send(h, 103, WM_USER, 0, 0), 55);
+        assert_eq!(send(h, 112, WM_USER, 0, 0), 31);
         assert_ne!(IsWindowEnabled(GetDlgItem(h, 412)), 0);
         for data in [b"{".as_slice(), &[255]] {
             fs::write(&words, data).unwrap();
@@ -219,20 +214,11 @@ fn hidden_controls() {
             0,
         );
         assert!(!h.is_null());
-        for id in [117, 412, 808, 809, 810, 812, 819, 820, 822] {
-            assert!(!GetDlgItem(h, id).is_null(), "{id}");
+        for id in [103, 412, 108, 109, 110, 112] {
+            assert!(!GetDlgItem(h, id).is_null());
         }
-        send(h, 117, TBM_SETRANGEMIN, 1, 15);
-        send(h, 117, TBM_SETRANGEMAX, 1, 100);
-        for (n, result) in [(0, 15), (15, 15), (50, 50), (101, 100)] {
-            send(h, 117, TBM_SETPOS, 1, n);
-            assert_eq!(send(h, 117, TBM_GETPOS, 0, 0), result);
-        }
-        for (id, pos) in [(812, 20), (822, 80)] {
-            send(h, id, TBM_SETPOS, 1, pos);
-        }
-        assert_eq!(send(h, 812, TBM_GETPOS, 0, 0), 20);
-        assert_eq!(send(h, 822, TBM_GETPOS, 0, 0), 80);
+        send(h, 112, TBM_SETPOS, 1, 20);
+        assert_eq!(send(h, 112, TBM_GETPOS, 0, 0), 20);
         DestroyWindow(h);
     }
 }
@@ -252,31 +238,16 @@ impl App {
         if !self.tones.contains(&self.s.tone) {
             self.tones.push(self.s.tone.clone());
         }
-        if !self.tones.contains(&self.s.auto_tone) {
-            self.tones.push(self.s.auto_tone.clone());
-        }
-        send(h, 809, CB_RESETCONTENT, 0, 0);
-        send(h, 819, CB_RESETCONTENT, 0, 0);
+        send(h, 109, CB_RESETCONTENT, 0, 0);
         for (i, key) in self.tones.iter().enumerate() {
             let name = match i {
                 0 => "Мягкий сигнал",
                 1 => "Системный сигнал",
                 _ => key,
             };
-            send(h, 809, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+            send(h, 109, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
             if *key == self.s.tone {
-                send(h, 809, CB_SETCURSEL, i, 0);
-            }
-            if i != 1 {
-                let name = if i == 0 {
-                    "Двойной сигнал"
-                } else {
-                    key
-                };
-                let index = send(h, 819, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
-                if *key == self.s.auto_tone {
-                    send(h, 819, CB_SETCURSEL, index as usize, 0);
-                }
+                send(h, 109, CB_SETCURSEL, i, 0);
             }
         }
     }
@@ -397,14 +368,13 @@ impl App {
         SendMessageW(h, WM_SETICON, ICON_BIG as usize, icon as isize);
         SendMessageW(h, WM_SETICON, ICON_SMALL as usize, icon as isize);
         for title in [
-            "Флаг",
+            "Флаг и звук",
             "Ввод",
             "Автозамена",
             "Словарь",
             "Игры",
             "Windows",
             "Задержка",
-            "Звуки",
         ] {
             send(h, 10, LB_ADDSTRING, 0, wide(title).as_ptr() as isize);
         }
@@ -440,7 +410,7 @@ impl App {
         let h = self.panel;
         for (id, val) in [
             (101, self.s.flip),
-            (808, self.s.sound),
+            (108, self.s.sound),
             (301, self.s.replace),
             (501, self.s.game),
             (601, reg_get(RUN, "LayoutFlag").as_deref() == Some(&boot())),
@@ -448,20 +418,12 @@ impl App {
             CheckDlgButton(h, id, val as u32);
         }
         CheckRadioButton(h, 201, 204, 201 + self.s.mode as i32);
-        send(h, 117, TBM_SETRANGEMIN, 1, 15);
-        for (id, max, v) in [
-            (103, 120, self.s.gap),
-            (812, 100, self.s.volume as i32),
-            (822, 100, self.s.auto_volume as i32),
-            (117, 100, self.s.opacity as i32),
-        ] {
+        for (id, max, v) in [(103, 120, self.s.gap), (112, 100, self.s.volume as i32)] {
             send(h, id, TBM_SETRANGEMAX, 1, max);
             send(h, id, TBM_SETPOS, 1, v as isize);
         }
         label(h, 102, &format!("Отступ: {} пикс.", self.s.gap));
-        label(h, 811, &format!("Громкость: {} %", self.s.volume));
-        label(h, 821, &format!("Громкость: {} %", self.s.auto_volume));
-        label(h, 116, &format!("Непрозрачность: {} %", self.s.opacity));
+        label(h, 111, &format!("Громкость: {} %", self.s.volume));
         label(h, 104, "Наведите мышь для проверки флага");
         label(h, 206, "Щёлкните для проверки ввода");
         self.sounds();
@@ -488,7 +450,6 @@ impl App {
         self.dirty = false;
         self.s = loaded;
         self.player = Default::default();
-        self.flags.opacity(self.s.opacity);
         self.sync_controls();
         self.grid();
         Ok(())
@@ -506,20 +467,9 @@ impl App {
                 self.preview = Some(Instant::now());
                 self.tick();
             }
-            117 => {
-                self.s.opacity = pos.clamp(15, 100) as u8;
-                self.flags.opacity(self.s.opacity);
-                label(h, 116, &format!("Непрозрачность: {} %", self.s.opacity));
-                self.preview = Some(Instant::now());
-                self.tick();
-            }
-            812 | 822 => {
+            112 => {
                 let vol = pos.clamp(0, 100) as u8;
-                if id == 812 {
-                    self.s.volume = vol
-                } else {
-                    self.s.auto_volume = vol
-                }
+                self.s.volume = vol;
                 label(h, id - 1, &format!("Громкость: {vol} %"));
             }
             _ => return,
@@ -601,14 +551,14 @@ impl App {
                 return Ok(());
             }
             101 => self.s.flip = checked(),
-            105 | 813 | 410 => {
+            105 | 113 | 410 => {
                 return open_path(
                     h,
                     &self
                         .dir
                         .join(match id {
                             105 => "Flags",
-                            813 => "Sounds",
+                            113 => "Sounds",
                             _ => "",
                         })
                         .to_string_lossy(),
@@ -619,29 +569,21 @@ impl App {
                 self.tray(false);
                 return Ok(());
             }
-            808 => {
+            108 => {
                 self.s.sound = checked();
                 if !self.s.sound {
                     self.player.stop();
                 }
             }
-            809 | 819 => {
-                let Ok(mut i) = usize::try_from(send(h, id, CB_GETCURSEL, 0, 0)) else {
-                    return Ok(());
-                };
-                if id == 819 && i > 0 {
-                    i += 1;
-                }
-                if let Some(name) = self.tones.get(i) {
-                    if id == 819 {
-                        self.s.auto_tone = name.clone()
-                    } else {
-                        self.s.tone = name.clone()
+            109 => {
+                if let Ok(i) = usize::try_from(send(h, id, CB_GETCURSEL, 0, 0)) {
+                    if let Some(name) = self.tones.get(i) {
+                        self.s.tone = name.clone();
                     }
                 }
             }
-            810 | 820 => return self.player.play(&self.dir, &self.s, true, id == 820),
-            814 => {
+            110 => return self.player.play(&self.dir, &self.s, true),
+            114 => {
                 self.sounds();
                 return Ok(());
             }

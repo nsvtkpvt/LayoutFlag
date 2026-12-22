@@ -285,6 +285,40 @@ unsafe fn at_end(a: &IUIAutomationElement, raw: &BSTR) -> WinResult<bool> {
     Ok(doc.GetText(257)? == *raw)
 }
 #[cfg(feature = "words")]
+fn search_growth(history: &mut History, win: usize, raw: &BSTR) -> bool {
+    let n = raw.len();
+    let previous = history.replaced.then_some(history.pos);
+    if !history.grew(win, n, n) || n > 256 {
+        return false;
+    }
+    if let Some(old) = previous {
+        if raw[old..].iter().copied().all(separator) {
+            history.replaced = true;
+            return false;
+        }
+    }
+    true
+}
+#[cfg(feature = "words")]
+#[test]
+fn search_boundaries() {
+    for n in [255, 256, 257] {
+        let mut h = History::default();
+        assert!(!search_growth(&mut h, 1, &BSTR::from("x")));
+        let raw = BSTR::from(format!("🙂{} ", "x".repeat(n - 3)));
+        assert_eq!(search_growth(&mut h, 1, &raw), n <= 256);
+        assert!(!search_growth(&mut h, 1, &raw));
+        assert!(!search_growth(&mut h, 2, &raw));
+    }
+    let mut h = History::default();
+    search_growth(&mut h, 1, &BSTR::from("x"));
+    h.replaced = true;
+    for text in ["x ", "x  ", "x   "] {
+        assert!(!search_growth(&mut h, 1, &BSTR::from(text)));
+    }
+    assert!(search_growth(&mut h, 1, &BSTR::from("x   y")));
+}
+#[cfg(feature = "words")]
 unsafe fn search(
     j: &Job,
     g: &AtomicUsize,
@@ -304,18 +338,10 @@ unsafe fn search(
         return Ok(());
     }
     let raw = vp.CurrentValue()?;
-    let n = raw.len();
-    let previous = history.replaced.then_some(history.pos);
-    if !history.grew(j.win, n, n) || n > 256 {
+    if !search_growth(history, j.win, &raw) {
         return Ok(());
     }
     let text = raw.to_string();
-    if let Some(old) = previous {
-        if text.encode_utf16().skip(old).all(separator) {
-            history.replaced = true;
-            return Ok(());
-        }
-    }
     let Some((prefix, sub)) = replacement(&text, &j.map) else {
         return Ok(());
     };

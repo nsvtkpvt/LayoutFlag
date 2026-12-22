@@ -160,8 +160,6 @@ unsafe fn message(h: HWND, s: &str) {
     );
 }
 struct App {
-    #[cfg(feature = "flags")]
-    observed: HWND,
     dir: PathBuf,
     s: Settings,
     h: HWND,
@@ -325,13 +323,9 @@ impl App {
             return;
         }
         let id = GetKeyboardLayout(self.tid) as usize;
-        let automatic = self.observed != win;
-        if id != 0 {
-            self.observed = win;
-        }
         if id != 0 && id != self.layout {
             if self.layout != 0 && self.s.enabled && self.s.sound {
-                let _ = self.player.play(&self.dir, &self.s, false, automatic);
+                let _ = self.player.play(&self.dir, &self.s, false);
             }
             self.layout = id;
             self.lang = flag::language(id as u16);
@@ -454,7 +448,6 @@ impl App {
                             #[cfg(feature = "flags")]
                             {
                                 self.flags.clear();
-                                self.flags.opacity(self.s.opacity);
                                 self.player = Default::default();
                                 self.tray(false);
                             }
@@ -650,7 +643,6 @@ unsafe fn run_instance(dir: PathBuf, s: Settings, class: &[u16]) -> io::Result<(
         if app.flags.popup.is_null() {
             return Err(io::Error::last_os_error());
         }
-        app.flags.opacity(app.s.opacity);
     }
     let result = app.run();
     drop(app);
@@ -659,8 +651,6 @@ unsafe fn run_instance(dir: PathBuf, s: Settings, class: &[u16]) -> io::Result<(
 }
 unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
     App {
-        #[cfg(feature = "flags")]
-        observed: null_mut(),
         dir,
         s,
         h,

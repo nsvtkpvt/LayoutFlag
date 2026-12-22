@@ -45,27 +45,17 @@ impl Drop for Copy {
 #[test]
 fn sound_compatibility() {
     let d = Copy::new("legacy-sound");
-    for (extra, auto, tone) in [
-        ("", 27, ""),
-        ("AutoVolume=0\nAutoTone=second.wav", 0, "second.wav"),
-    ] {
-        fs::write(
-            d.0.join("LayoutFlag.ini"),
-            format!("Volume=27\nTone=first.wav\n{extra}"),
-        )
-        .unwrap();
-        d.run(&["enable", "off"], "", true);
-        let out = d.ini();
-        for expected in [
-            "Volume=27".into(),
-            "Tone=first.wav".into(),
-            format!("AutoVolume={auto}"),
-            format!("AutoTone={tone}"),
-        ] {
-            assert!(out.lines().any(|line| line == expected));
-        }
-        assert!(!d.0.join("Words.json").exists());
+    fs::write(
+        d.0.join("LayoutFlag.ini"),
+        "Volume=27\nTone=first.wav\nCustom=keep",
+    )
+    .unwrap();
+    d.run(&["enable", "off"], "", true);
+    let out = d.ini();
+    for line in ["Volume=27", "Tone=first.wav", "Custom=keep"] {
+        assert!(out.lines().any(|v| v == line));
     }
+    assert!(!d.0.join("Words.json").exists());
 }
 #[cfg(feature = "words")]
 #[test]
@@ -101,14 +91,7 @@ fn ini() {
     d.run(&["show"], "", true);
     d.run(&["enable", "off"], "", true);
     let out = d.ini();
-    for line in [
-        "Replace=True",
-        "Gap=20",
-        "Mode=1",
-        "; note",
-        "Custom=ok",
-        "Opacity=100",
-    ] {
+    for line in ["Replace=True", "Gap=20", "Mode=1", "; note", "Custom=ok"] {
         assert!(out.lines().any(|v| v == line));
     }
     assert!(!d.0.join("Words.json").exists());
@@ -167,21 +150,13 @@ fn words() {
 }
 #[cfg(feature = "flags")]
 #[test]
-fn sound_and_opacity() {
+fn sound_bounds() {
     let d = Copy::new("flags");
-    for (v, ok) in [("14", false), ("15", true), ("100", true), ("101", false)] {
-        d.run(&["opacity", v], "", ok);
+    for (v, ok) in [("0", true), ("100", true), ("101", false)] {
+        d.run(&["volume", v], "", ok);
         if ok {
-            assert!(d.ini().contains(&format!("Opacity={v}")))
+            assert!(d.ini().lines().any(|l| l == format!("Volume={v}")))
         }
-    }
-    d.run(&["auto-tone", "system"], "", false);
-    for (a, b) in [("100", "0"), ("0", "100")] {
-        d.run(&["volume", a], "", true);
-        d.run(&["auto-volume", b], "", true);
-        let ini = d.ini();
-        assert!(ini.lines().any(|l| l == format!("Volume={a}")));
-        assert!(ini.lines().any(|l| l == format!("AutoVolume={b}")));
     }
     assert_eq!(d.0.join("Words.json").exists(), cfg!(feature = "words"));
 }

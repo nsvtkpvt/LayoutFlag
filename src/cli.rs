@@ -127,8 +127,16 @@ fn list(items: &mut Vec<String>, action: &str, file: &str) -> io::Result<()> {
 }
 // Words has no tray. Keep the shell out of the resident process when only
 // the explicit registry command needs it.
+type Execute = unsafe extern "system" fn(
+    HWND,
+    *const u16,
+    *const u16,
+    *const u16,
+    *const u16,
+    i32,
+) -> HINSTANCE;
 #[cfg(not(feature = "flags"))]
-unsafe fn open_registry(path: &[u16]) -> io::Result<()> {
+unsafe fn with_editor(call: impl FnOnce(Execute) -> io::Result<()>) -> io::Result<()> {
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
@@ -141,16 +149,9 @@ unsafe fn open_registry(path: &[u16]) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let result = if let Some(proc) = GetProcAddress(shell, c"ShellExecuteW".as_ptr().cast()) {
-        type Execute = unsafe extern "system" fn(
-            HWND,
-            *const u16,
-            *const u16,
-            *const u16,
-            *const u16,
-            i32,
-        ) -> HINSTANCE;
+        // GetProcAddress returns an untyped function pointer; Execute matches ShellExecuteW.
         let execute = std::mem::transmute::<unsafe extern "system" fn() -> isize, Execute>(proc);
-        run_editor(execute, path)
+        call(execute)
     } else {
         Err(io::Error::last_os_error())
     };
@@ -158,20 +159,11 @@ unsafe fn open_registry(path: &[u16]) -> io::Result<()> {
     result
 }
 #[cfg(feature = "flags")]
-unsafe fn open_registry(path: &[u16]) -> io::Result<()> {
-    run_editor(windows_sys::Win32::UI::Shell::ShellExecuteW, path)
+unsafe fn with_editor(call: impl FnOnce(Execute) -> io::Result<()>) -> io::Result<()> {
+    call(windows_sys::Win32::UI::Shell::ShellExecuteW)
 }
-unsafe fn run_editor(
-    execute: unsafe extern "system" fn(
-        HWND,
-        *const u16,
-        *const u16,
-        *const u16,
-        *const u16,
-        i32,
-    ) -> HINSTANCE,
-    path: &[u16],
-) -> io::Result<()> {
+unsafe fn run_editor(execute: Execute) -> io::Result<()> {
+    let path = wide(&system().join("regedit.exe").to_string_lossy());
     if execute(
         null_mut(),
         wide("open").as_ptr(),
@@ -186,10 +178,41 @@ unsafe fn run_editor(
     }
     Ok(())
 }
+#[test]
+fn editor_contract() {
+    unsafe extern "system" fn stub<const CODE: usize>(
+        h: HWND,
+        verb: *const u16,
+        file: *const u16,
+        args: *const u16,
+        dir: *const u16,
+        mode: i32,
+    ) -> HINSTANCE {
+        let open = wide("open");
+        let path = wide(&system().join("regedit.exe").to_string_lossy());
+        if h.is_null()
+            && args.is_null()
+            && dir.is_null()
+            && mode == SW_SHOWNORMAL
+            && std::slice::from_raw_parts(verb, open.len()) == open
+            && std::slice::from_raw_parts(file, path.len()) == path
+        {
+            std::ptr::without_provenance_mut(CODE)
+        } else {
+            null_mut()
+        }
+    }
+    assert!(system().join("regedit.exe").is_file());
+    unsafe {
+        with_editor(|_| Ok(())).unwrap();
+        assert!(run_editor(stub::<32>).is_err());
+        run_editor(stub::<33>).unwrap();
+    }
+}
 fn help() {
     println!("{NAME} v{}\nstart | run | stop | status | reload | show | enable on/off\ngame on/off | games add/remove EXE | startup on/off\nhotkeys | advanced | registry toggle/response | delay [0..2000]",env!("LAYOUTFLAG_VERSION"));
     #[cfg(feature = "flags")]
-    println!("mode 0..3 | gap 0..120 | opacity 15..100 | flip on/off | preview | sound on/off | volume 0..100 | tone soft/system/FILE.wav | auto-volume 0..100 | auto-tone double/FILE.wav | play [auto]");
+    println!("mode 0..3 | gap 0..120 | flip on/off | preview | sound on/off | volume 0..100 | tone soft/system/FILE.wav | play");
     #[cfg(feature = "words")]
     println!("replace on/off | apps add/remove EXE | search on/off | words [init] | put KEY VALUE | edit OLD NEW VALUE | delete KEY");
 }
@@ -360,7 +383,7 @@ pub fn main() -> io::Result<()> {
                     Some(&full),
                 )?;
                 unsafe {
-                    open_registry(&wide(&system().join("regedit.exe").to_string_lossy()))?;
+                    with_editor(|execute| run_editor(execute))?;
                 }
             }
             return Ok(());
@@ -387,7 +410,7 @@ pub fn main() -> io::Result<()> {
             }
         };
     }
-    let readonly = matches!(a.as_slice(), ["words"] | ["play"] | ["play", "auto"]);
+    let readonly = matches!(a.as_slice(), ["words"] | ["play"]);
     let guard = if readonly {
         None
     } else {
@@ -413,28 +436,16 @@ pub fn main() -> io::Result<()> {
         #[cfg(feature = "flags")]
         ["gap", v] => s.gap = number(v, 120)?,
         #[cfg(feature = "flags")]
-        ["opacity", v] => {
-            s.opacity = number(v, 100)?;
-            if s.opacity < 15 {
-                return Err(error("Непрозрачность: 15–100"));
-            }
-        }
-        #[cfg(feature = "flags")]
-        ["auto-volume", v] => s.auto_volume = number(v, 100)?,
-        #[cfg(feature = "flags")]
         ["flip", v] => s.flip = boolean(v)?,
         #[cfg(feature = "flags")]
         ["sound", v] => s.sound = boolean(v)?,
         #[cfg(feature = "flags")]
         ["volume", v] => s.volume = number(v, 100)?,
         #[cfg(feature = "flags")]
-        [cmd @ ("tone" | "auto-tone"), v] => {
-            let auto = *cmd == "auto-tone";
-            let tone = if auto { &mut s.auto_tone } else { &mut s.tone };
-            *tone = match *v {
-                "double" if auto => String::new(),
-                "soft" if !auto => String::new(),
-                "system" if !auto => "@system".into(),
+        ["tone", v] => {
+            s.tone = match *v {
+                "soft" => String::new(),
+                "system" => "@system".into(),
                 file if !file.contains(['/', '\\', ':'])
                     && file.to_lowercase().ends_with(".wav")
                     && dir.join("Sounds").join(file).is_file() =>
@@ -445,9 +456,9 @@ pub fn main() -> io::Result<()> {
             }
         }
         #[cfg(feature = "flags")]
-        ["play"] | ["play", "auto"] => {
+        ["play"] => {
             let mut p = audio::Player::default();
-            p.play(dir, &s, true, a.len() == 2)?;
+            p.play(dir, &s, true)?;
             return Ok(());
         }
         #[cfg(feature = "words")]
@@ -580,9 +591,16 @@ fn hidden_resident() {
     fs::write(dir.join("Words.json"), "{}").unwrap();
     let restored = Settings::load(&dir).unwrap();
     reload(&restored, true).unwrap();
-    for _ in 0..100 {
+    let repeats = if std::env::var_os("LF_STRESS").is_some() {
+        2000
+    } else {
+        100
+    };
+    let before = query(h, QUERY_REV).unwrap();
+    for _ in 0..repeats {
         reload(&restored, true).unwrap();
     }
+    assert_eq!(query(h, QUERY_REV).unwrap() - before, repeats);
     assert_eq!(query(h, QUERY_ERR).unwrap(), 0);
     notify(EXIT).unwrap();
     for _ in 0..100 {

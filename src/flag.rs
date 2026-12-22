@@ -220,6 +220,7 @@ impl Flags {
             null_mut(),
             null(),
         );
+        SetLayeredWindowAttributes(popup, 0, 254, LWA_ALPHA);
         Self {
             popup,
             owner,
@@ -228,10 +229,6 @@ impl Flags {
             added: false,
             lang: String::new(),
         }
-    }
-    pub unsafe fn opacity(&self, percent: u8) {
-        let alpha = ((u16::from(percent.clamp(15, 100)) * 255 + 50) / 100) as u8;
-        SetLayeredWindowAttributes(self.popup, 0, alpha, LWA_ALPHA);
     }
     pub unsafe fn update(&mut self, dir: &Path, lang: &str, status: &str, reset: bool) {
         let img = self
@@ -312,23 +309,6 @@ impl Drop for Flags {
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.notify());
             DestroyWindow(self.popup);
-        }
-    }
-}
-#[test]
-fn hidden_opacity() {
-    unsafe {
-        let f = Flags::new(null_mut());
-        assert!(!f.popup.is_null());
-        for (n, want) in [(0, 38), (15, 38), (50, 128), (100, 255)] {
-            f.opacity(n);
-            let mut alpha = 0;
-            let mut flags = 0;
-            assert_ne!(
-                GetLayeredWindowAttributes(f.popup, null_mut(), &mut alpha, &mut flags),
-                0
-            );
-            assert_eq!(alpha, want);
         }
     }
 }

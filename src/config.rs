@@ -82,9 +82,6 @@ pub struct Settings {
     words_rev: Option<u64>,
     #[cfg(feature = "words")]
     pub dictionary_error: Option<String>,
-    pub opacity: u8,
-    pub auto_volume: u8,
-    pub auto_tone: String,
     pub mode: usize,
     pub enabled: bool,
     pub sound: bool,
@@ -110,9 +107,6 @@ impl Default for Settings {
             words_rev: None,
             #[cfg(feature = "words")]
             dictionary_error: None,
-            opacity: 100,
-            auto_volume: 45,
-            auto_tone: String::new(),
             mode: 0,
             enabled: true,
             sound: false,
@@ -223,20 +217,8 @@ impl Settings {
                     continue;
                 };
                 let keys = [
-                    "Mode",
-                    "Enabled",
-                    "Game",
-                    "Games",
-                    "Flip",
-                    "Sound",
-                    "Tone",
-                    "Volume",
-                    "Gap",
-                    "Replace",
-                    "Apps",
-                    "AutoVolume",
-                    "AutoTone",
-                    "Opacity",
+                    "Mode", "Enabled", "Game", "Games", "Flip", "Sound", "Tone", "Volume", "Gap",
+                    "Replace", "Apps",
                 ];
                 let Some(k) = keys
                     .into_iter()
@@ -251,10 +233,6 @@ impl Settings {
                 }
                 let yes = v.eq_ignore_ascii_case("true");
                 match k {
-                    "Opacity" => s.opacity = v.parse().unwrap_or(100).clamp(15, 100),
-                    "AutoVolume" => s.auto_volume = v.parse().unwrap_or(45).min(100),
-                    "AutoTone" if v.eq_ignore_ascii_case("@system") => s.auto_tone.clear(),
-                    "AutoTone" => s.auto_tone = v.into(),
                     "Mode" => s.mode = v.parse().unwrap_or(0).min(3),
                     "Enabled" => s.enabled = yes,
                     "Game" => s.game = yes,
@@ -268,9 +246,6 @@ impl Settings {
                     "Apps" => s.apps = paths(v),
                     _ => unreachable!(),
                 }
-            }
-            if !seen.contains_key("AutoVolume") {
-                s.auto_volume = s.volume;
             }
         }
         #[cfg(feature = "words")]
@@ -373,7 +348,7 @@ impl Settings {
             concat!(
                 "Mode={}\r\nGame={}\r\nGames={}\r\nVolume={}\r\nFlip={}\r\n",
                 "Tone={}\r\nSound={}\r\nEnabled={}\r\nReplace={}\r\nGap={}\r\nApps={}\r\n",
-                "Opacity={}\r\nAutoVolume={}\r\nAutoTone={}\r\n{}"
+                "{}"
             ),
             self.mode,
             b(self.game),
@@ -386,9 +361,6 @@ impl Settings {
             b(self.replace),
             self.gap,
             self.apps.join("|"),
-            self.opacity,
-            self.auto_volume,
-            self.auto_tone,
             self.extra.join("\r\n")
         );
         if !self.extra.is_empty() {

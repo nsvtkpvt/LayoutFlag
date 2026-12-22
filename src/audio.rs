@@ -6,7 +6,7 @@ use std::{
 };
 use windows_sys::Win32::Media::Audio::*;
 
-fn soft(auto: bool) -> Vec<u8> {
+fn soft() -> Vec<u8> {
     let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
     for v in [22050u32, 44100] {
         wav.extend(v.to_le_bytes());
@@ -16,13 +16,7 @@ fn soft(auto: bool) -> Vec<u8> {
     for i in 0..11025 {
         use std::f64::consts::PI;
         let t = i as f64 / 22050.;
-        let (t, hz) = if !auto {
-            (t, 392.)
-        } else if t < 0.25 {
-            (t * 2., 220.)
-        } else {
-            ((t - 0.25) * 2., 330.)
-        };
+        let hz = 392.;
         let a = (t / 0.042).min(1.);
         let b = ((t - 0.042) / 0.458).max(0.);
         let env = 0.5 * (1. - (PI * a).cos()) * (PI * b / 2.).cos().powi(4);
@@ -60,6 +54,9 @@ fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
                 width = bits as usize / 8;
             }
             b"data" if width != 0 && size >= width => {
+                if volume == 100 {
+                    return Some(());
+                }
                 if width == 2 {
                     for sample in wav[start..end].as_chunks_mut::<2>().0 {
                         let value = i16::from_le_bytes(*sample) as i32;
@@ -90,11 +87,11 @@ fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
     }
     None
 }
-fn load(dir: &Path, tone: &str, volume: u8, auto: bool) -> io::Result<Vec<u8>> {
+fn load(dir: &Path, tone: &str, volume: u8) -> io::Result<Vec<u8>> {
     let mut wav = if tone.is_empty() {
-        soft(auto)
+        soft()
     } else {
-        let file = if !auto && tone == "@system" {
+        let file = if tone == "@system" {
             reg_get(
                 r"AppEvents\Schemes\Apps\.Default\SystemAsterisk\.Current",
                 "",
@@ -121,33 +118,29 @@ fn load(dir: &Path, tone: &str, volume: u8, auto: bool) -> io::Result<Vec<u8>> {
 }
 #[derive(Default)]
 pub struct Player {
-    cache: [Option<(String, u8, Vec<u8>)>; 2],
+    cache: Option<(String, u8, Vec<u8>)>,
 }
 impl Player {
     pub fn stop(&self) {
-        if self.cache.iter().any(Option::is_some) {
+        if self.cache.is_some() {
             unsafe {
                 PlaySoundW(std::ptr::null(), null_mut(), 0);
             }
         }
     }
-    pub fn play(&mut self, dir: &Path, s: &Settings, refresh: bool, auto: bool) -> io::Result<()> {
-        let (key, volume) = if auto {
-            (&s.auto_tone, s.auto_volume)
-        } else {
-            (&s.tone, s.volume)
-        };
+    pub fn play(&mut self, dir: &Path, s: &Settings, refresh: bool) -> io::Result<()> {
+        let (key, volume) = (&s.tone, s.volume);
+        self.stop();
         if volume == 0 {
             return Ok(());
         }
-        self.stop();
-        let cache = &mut self.cache[auto as usize];
+        let cache = &mut self.cache;
         if refresh
             || !cache
                 .as_ref()
                 .is_some_and(|(tone, vol, _)| tone == key && *vol == volume)
         {
-            *cache = Some((key.clone(), volume, load(dir, key, volume, auto)?));
+            *cache = Some((key.clone(), volume, load(dir, key, volume)?));
         }
         // Keep the buffer owned until playback has stopped, including on exit.
         let bytes = &cache.as_ref().unwrap().2;
@@ -177,7 +170,7 @@ impl Drop for Player {
 }
 #[test]
 fn scale_pcm16() {
-    let mut wav = soft(false);
+    let mut wav = soft();
     for volume in [0, 1, 45, 99, 100] {
         for sample in [i16::MIN, -32767, -101, -1, 0, 1, 101, i16::MAX] {
             wav[44..46].copy_from_slice(&sample.to_le_bytes());
@@ -192,28 +185,32 @@ fn scale_pcm16() {
 #[test]
 #[ignore = "manual profile comparison"]
 fn profile_media_wav() {
-    let mut source = soft(false);
+    let mut source = soft();
     source.resize(8 * 1024 * 1024 + 44, 73);
     source[4..8].copy_from_slice(&(8 * 1024 * 1024 + 36u32).to_le_bytes());
     source[40..44].copy_from_slice(&(8 * 1024 * 1024u32).to_le_bytes());
     let mut data = source.clone();
-    let mut times = Vec::new();
-    for i in 0..=200 {
-        data.copy_from_slice(&source);
-        let start = std::time::Instant::now();
-        scale(&mut data, std::hint::black_box(45)).unwrap();
-        std::hint::black_box(&data);
-        if i > 0 {
-            times.push(start.elapsed().as_micros())
+    for volume in [45, 100] {
+        let mut times = Vec::new();
+        for i in 0..=200 {
+            data.copy_from_slice(&source);
+            let start = std::time::Instant::now();
+            scale(&mut data, std::hint::black_box(volume)).unwrap();
+            std::hint::black_box(&data);
+            if i > 0 {
+                times.push(start.elapsed().as_nanos())
+            }
         }
+        times.sort_unstable();
+        println!(
+            "WAV {volume}% ns min={} median={} p95={} max={}",
+            times[0], times[99], times[189], times[199]
+        );
     }
-    times.sort_unstable();
-    println!("WAV us median={} p95={}", times[99], times[189]);
 }
 #[test]
 fn audio() {
-    let mut data = soft(false);
-    assert_ne!(data, soft(true));
+    let mut data = soft();
     assert_eq!(data.len(), 22094);
     let original = data.clone();
     scale(&mut data, 100).unwrap();
@@ -221,4 +218,7 @@ fn audio() {
     scale(&mut data, 0).unwrap();
     assert!(data[44..].iter().all(|b| *b == 0));
     assert!(scale(&mut data[..90], 50).is_none());
+    assert!(scale(&mut data[..90], 100).is_none());
+    data[20] = 3;
+    assert!(scale(&mut data, 100).is_none());
 }
