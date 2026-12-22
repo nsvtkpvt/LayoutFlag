@@ -1,0 +1,60 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check, test and package
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            LayoutFlag-v*-Win11-x64.zip
+            LayoutFlag-v*-Win11-x64.zip.sha256
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows-x64
+          path: artifacts
+      - name: Publish tagged version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          args=(--verify-tag --title "LayoutFlag $TAG")
+          if [[ "$TAG" == *-* ]]; then args+=(--prerelease --latest=false); fi
+          if [[ -f "releases/$TAG.md" ]]; then args+=(--notes-file "releases/$TAG.md"); else args+=(--generate-notes); fi
+          (cd artifacts && sha256sum -c *.sha256)
+          gh release create "$TAG" "${args[@]}" artifacts/*.zip artifacts/*.sha256

@@ -1,0 +1,17 @@
+/target/
+/dist/
+/TestRun/
+/*.zip
+/*.zip.sha256
+*.ini
+Words.json
+*.exe
+*.pdb
+/Flags/
+/Sounds/
+*.tmp
+.env*
+# Local interactive desktop probes use a private installation outside this repository.
+/capture.ps1
+/smoke.ps1
+/interaction.ps1

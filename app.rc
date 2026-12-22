@@ -1,0 +1,106 @@
+#pragma code_page(65001)
+#include <windows.h>
+#include <commctrl.h>
+1 ICON "LayoutFlag.ico"
+1 RT_MANIFEST "app.manifest"
+1 VERSIONINFO
+ FILEVERSION @NUMERIC@
+ PRODUCTVERSION @NUMERIC@
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "ProductName", "LayoutFlag\0"
+   VALUE "FileDescription", "LayoutFlag v@VERSION@\0"
+   VALUE "FileVersion", "@VERSION@\0"
+   VALUE "ProductVersion", "@VERSION@\0"
+   VALUE "OriginalFilename", "LayoutFlag.exe\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 1200
+ END
+END
+100 DIALOGEX 0,0,402,294
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_POPUP
+EXSTYLE WS_EX_APPWINDOW | WS_EX_CONTROLPARENT
+CAPTION "LayoutFlag v@VERSION@  •  Настройки"
+FONT 10, "Segoe UI"
+BEGIN
+    LISTBOX 10,8,10,89,250,LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_TABSTOP
+    PUSHBUTTON "Закрыть",2,317,267,76,19
+    LTEXT "Изменения настроек сохраняются автоматически",11,10,271,300,14
+
+    GROUPBOX "Флаг раскладки",100,105,6,288,112
+    AUTOCHECKBOX "Переносить влево у правого края монитора",101,115,22,266,15
+    LTEXT "Отступ: 12 пикс.",102,115,44,106,14
+    CONTROL "",103,TRACKBAR_CLASS,TBS_NOTICKS | WS_TABSTOP,211,40,170,22
+    EDITTEXT 104,115,66,267,18,ES_AUTOHSCROLL
+    PUSHBUTTON "Папка флагов",105,115,92,102,17
+    PUSHBUTTON "Обновить PNG",106,225,92,99,17
+    GROUPBOX "Звук переключения",107,105,125,288,134
+    AUTOCHECKBOX "Воспроизводить при смене раскладки",108,115,141,265,14
+    COMBOBOX 109,115,161,158,100,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Прослушать",110,281,160,100,18
+    LTEXT "Громкость: 45 %",111,115,190,103,14
+    CONTROL "",112,TRACKBAR_CLASS,TBS_NOTICKS | WS_TABSTOP,211,187,170,22
+    PUSHBUTTON "Папка звуков",113,115,218,101,17
+    PUSHBUTTON "Обновить список",114,225,218,111,17
+    LTEXT "Свои файлы: WAV PCM до 10 МБ.",115,115,239,266,17
+
+    GROUPBOX "Когда показывать флаг",200,105,6,288,144
+    AUTORADIOBUTTON "При наведении на текст (указатель ввода)",201,115,23,270,18,WS_GROUP
+    AUTORADIOBUTTON "У каретки ввода, если она скрыта — у мыши",202,115,50,270,18
+    AUTORADIOBUTTON "У мыши, пока активно поле ввода",203,115,77,270,18
+    AUTORADIOBUTTON "У мыши только над активным полем",204,115,104,270,18
+    LTEXT "Поле для проверки",205,109,166,260,14,WS_GROUP
+    EDITTEXT 206,109,184,280,20,ES_AUTOHSCROLL
+    LTEXT "Некоторые приложения не сообщают Windows координаты каретки или сведения о поле ввода.",207,109,215,275,37
+
+    AUTOCHECKBOX "Автозамена в разрешённых программах",301,108,11,280,18
+    LTEXT "Разрешённые приложения",302,108,38,280,14
+    LISTBOX 303,108,54,282,123,WS_VSCROLL | WS_HSCROLL | WS_BORDER | WS_TABSTOP | LBS_NOINTEGRALHEIGHT
+    PUSHBUTTON "Добавить EXE…",304,108,184,87,18
+    PUSHBUTTON "+ Поиск Windows",305,200,184,104,18
+    PUSHBUTTON "Удалить",306,309,184,81,18
+    LTEXT "После пробела или пунктуации. Стандартные поля Edit — до 4096 символов. Поиск Windows — в конце запроса до 256 символов. Пароли пропускаются.",307,108,212,282,47
+
+    LTEXT "Всего слов: 0",401,108,10,248,14
+    CONTROL "",402,WC_LISTVIEW,LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP | WS_BORDER,108,27,282,127
+    LTEXT "Исходное слово",403,108,160,133,14
+    LTEXT "Замена",404,252,160,130,14
+    EDITTEXT 405,108,175,138,18,ES_AUTOHSCROLL
+    EDITTEXT 406,252,175,138,18,ES_AUTOHSCROLL
+    PUSHBUTTON "Добавить",407,108,200,83,18
+    PUSHBUTTON "Изменить",408,197,200,88,18
+    PUSHBUTTON "Удалить",409,292,200,98,18
+    PUSHBUTTON "Папка словаря",410,108,234,103,18
+    PUSHBUTTON "Загрузить Words.json",411,219,234,130,18
+
+    AUTOCHECKBOX "Спящий режим в выбранных приложениях",501,108,10,282,16
+    LTEXT "Пока окно игры активно, индикатор, звук, проверка раскладки и автозамена приостановлены.",502,108,34,280,32
+    LISTBOX 503,108,70,282,120,WS_VSCROLL | WS_HSCROLL | WS_BORDER | WS_TABSTOP | LBS_NOINTEGRALHEIGHT
+    PUSHBUTTON "Добавить EXE…",504,108,196,105,18
+    PUSHBUTTON "Удалить из списка",505,220,196,118,18
+    LTEXT "При сворачивании или переключении на другое окно программа продолжит работу.",506,108,224,280,35
+
+    AUTOCHECKBOX "Запускать при входе в Windows",601,108,13,282,17
+    LTEXT "Перед переносом папки выключите автозапуск. После переноса включите снова.",602,108,37,278,33
+    PUSHBUTTON "Сочетания клавиш ввода",603,108,82,250,20
+    PUSHBUTTON "Дополнительные параметры клавиатуры",604,108,111,250,20
+    LTEXT "Назначения клавиш: HKCU\\Keyboard Layout\\Toggle",605,108,152,282,30
+    PUSHBUTTON "Открыть назначения в реестре",606,108,185,250,20
+
+    LTEXT "DelayBeforeAcceptance",701,108,12,270,16
+    LTEXT "Время удержания клавиши при фильтрации ввода. Влияет на все клавиши. Ускорение Alt+Shift и Ctrl+Shift не подтверждено.",702,108,34,280,47
+    LTEXT "",703,108,90,280,33
+    EDITTEXT 704,108,128,70,18,ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "мс",705,184,131,25,14
+    PUSHBUTTON "Применить…",706,223,127,111,19
+    PUSHBUTTON "Открыть Keyboard Response в реестре",707,108,173,252,20
+    LTEXT "Запись выполняется только после подтверждения. Для применения может потребоваться повторный вход в Windows.",708,108,209,278,48
+END

@@ -1,0 +1,324 @@
+use crate::config::*;
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::BufReader,
+    path::Path,
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Globalization::LCIDToLocaleName,
+    Graphics::Gdi::*,
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+
+pub fn language(id: u16) -> String {
+    let mut name = [0u16; 86];
+    unsafe {
+        LCIDToLocaleName(id as u32, name.as_mut_ptr(), 86, 0);
+    }
+    let code = decode(&name)
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if code.len() < 2 {
+        "xx".into()
+    } else {
+        code
+    }
+}
+fn png(path: &Path) -> Option<Vec<u32>> {
+    let mut decoder = png::Decoder::new(BufReader::new(File::open(path).ok()?));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let len = reader.output_buffer_size()?;
+    if len > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut data = vec![0; len];
+    let info = reader.next_frame(&mut data).ok()?;
+    let w = info.width as usize;
+    let h = info.height as usize;
+    let n = info.color_type.samples();
+    let mut out = Vec::with_capacity(384);
+    for y in 0..16 {
+        for x in 0..24 {
+            let i = (y * h / 16 * w + x * w / 24) * n;
+            let p = data.get(i..i + n)?;
+            let (r, g, b, a) = match p {
+                [v] => (*v, *v, *v, 255),
+                [v, a] => (*v, *v, *v, *a),
+                [r, g, b] => (*r, *g, *b, 255),
+                [r, g, b, a] => (*r, *g, *b, *a),
+                _ => return None,
+            };
+            let flatten = |c: u8| 255 - (255 - c as u32) * a as u32 / 255;
+            out.push(0xff000000 | flatten(r) << 16 | flatten(g) << 8 | flatten(b));
+        }
+    }
+    Some(out)
+}
+fn pixels(dir: &Path, lang: &str) -> Vec<u32> {
+    if let Some(data) = png(&dir.join("Flags").join(format!("{lang}.png"))) {
+        return data;
+    }
+    (0..384)
+        .map(|i| {
+            let x = i % 24;
+            let y = i / 24;
+            match lang {
+                "ru" => {
+                    if y < 5 {
+                        0xffffffff
+                    } else if y < 11 {
+                        0xff0039a6
+                    } else {
+                        0xffd52b1e
+                    }
+                }
+                "en" if y < 9 && x < 11 => {
+                    if y % 2 == 1 && (x + y / 2) % 3 == 1 {
+                        0xffffffff
+                    } else {
+                        0xff26366d
+                    }
+                }
+                "en" => {
+                    if y * 13 / 16 % 2 == 0 {
+                        0xffb22234
+                    } else {
+                        0xffffffff
+                    }
+                }
+                _ => 0xff193067,
+            }
+        })
+        .collect()
+}
+pub fn place(p: POINT, b: RECT, gap: i32, flip: bool) -> (i32, i32) {
+    let x = p.x + gap + 2;
+    (
+        if flip && x + 24 > b.right {
+            p.x - gap - 26
+        } else {
+            x
+        },
+        (p.y - 8).min(b.bottom - 16).max(b.top),
+    )
+}
+struct Image {
+    icon: HICON,
+}
+#[test]
+fn rendered_flag() {
+    unsafe {
+        let img = icon(Path::new("target"), "ru");
+        assert!(!img.icon.is_null());
+        let dc = CreateCompatibleDC(null_mut());
+        let bm = CreateBitmap(24, 16, 1, 32, null());
+        let old = SelectObject(dc, bm);
+        assert_ne!(
+            DrawIconEx(dc, 0, 0, img.icon, 24, 16, 0, null_mut(), DI_NORMAL),
+            0
+        );
+        let top = GetPixel(dc, 12, 2);
+        let bottom = GetPixel(dc, 12, 14);
+        SelectObject(dc, old);
+        DeleteObject(bm);
+        DeleteDC(dc);
+        assert_eq!(top, 0xffffff);
+        assert_eq!(bottom, 0x1e2bd5);
+    }
+}
+impl Drop for Image {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyIcon(self.icon);
+        }
+    }
+}
+unsafe fn icon(dir: &Path, lang: &str) -> Image {
+    let mut data = pixels(dir, lang);
+    if !matches!(lang, "ru" | "en") && !dir.join("Flags").join(format!("{lang}.png")).exists() {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = 24;
+        bi.bmiHeader.biHeight = -16;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits = null_mut();
+        let bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if !bits.is_null() {
+            let old = SelectObject(dc, bm);
+            let font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            SetTextColor(dc, 0xffffff);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let dst = bits.cast::<u32>();
+            std::ptr::copy_nonoverlapping(data.as_ptr(), dst, 384);
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 24,
+                bottom: 16,
+            };
+            let mut text = wide(&lang.to_uppercase());
+            DrawTextW(
+                dc,
+                text.as_mut_ptr(),
+                -1,
+                &mut r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            GdiFlush();
+            for (i, v) in data.iter_mut().enumerate() {
+                *v = *dst.add(i) | 0xff000000;
+            }
+            SelectObject(dc, font);
+            SelectObject(dc, old);
+            DeleteObject(bm);
+        }
+        DeleteDC(dc);
+    }
+    let mask = [0u8; 64];
+    let icon = CreateIcon(
+        null_mut(),
+        24,
+        16,
+        1,
+        32,
+        mask.as_ptr(),
+        data.as_ptr().cast(),
+    );
+    Image { icon }
+}
+pub const TRAY: u32 = WM_APP + 10;
+const SS_ICON: u32 = 3;
+const SS_REALSIZEIMAGE: u32 = 2048;
+pub struct Flags {
+    pub popup: HWND,
+    owner: HWND,
+    cache: HashMap<String, Image>,
+    last: Option<(i32, i32)>,
+    added: bool,
+    lang: String,
+}
+impl Flags {
+    pub unsafe fn new(owner: HWND) -> Self {
+        let popup = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP | SS_ICON | SS_REALSIZEIMAGE,
+            0,
+            0,
+            24,
+            16,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        SetLayeredWindowAttributes(popup, 0, 254, LWA_ALPHA);
+        Self {
+            popup,
+            owner,
+            cache: HashMap::new(),
+            last: None,
+            added: false,
+            lang: String::new(),
+        }
+    }
+    pub unsafe fn update(&mut self, dir: &Path, lang: &str, status: &str, reset: bool) {
+        let img = self
+            .cache
+            .entry(lang.to_string())
+            .or_insert_with(|| icon(dir, lang));
+        if self.lang != lang {
+            self.lang = lang.into();
+            SendMessageW(self.popup, STM_SETICON, img.icon as usize, 0);
+        }
+        let mut n = self.notify();
+        n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+        n.hIcon = self.cache[lang].icon;
+        n.uCallbackMessage = TRAY;
+        let label = wide(&format!(
+            "LayoutFlag v{} • {}{status}",
+            env!("LAYOUTFLAG_VERSION"),
+            lang.to_uppercase()
+        ));
+        n.szTip[..label.len()].copy_from_slice(&label);
+        self.added = Shell_NotifyIconW(
+            if self.added && !reset {
+                NIM_MODIFY
+            } else {
+                NIM_ADD
+            },
+            &n,
+        ) != 0;
+    }
+    fn notify(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.owner,
+            uID: 1,
+            ..Default::default()
+        }
+    }
+    pub unsafe fn clear(&mut self) {
+        SendMessageW(self.popup, STM_SETICON, 0, 0);
+        self.lang.clear();
+        self.cache.clear();
+    }
+    pub unsafe fn display(&mut self, p: Option<POINT>, s: &Settings) {
+        let Some(p) = p else {
+            if self.last.take().is_some() {
+                ShowWindow(self.popup, SW_HIDE);
+            }
+            return;
+        };
+        let mut mon = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mon) == 0 {
+            return;
+        }
+        let pos = place(p, mon.rcMonitor, s.gap, s.flip);
+        if self.last != Some(pos) {
+            SetWindowPos(
+                self.popup,
+                HWND_TOPMOST,
+                pos.0,
+                pos.1,
+                24,
+                16,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            self.last = Some(pos);
+        }
+    }
+}
+impl Drop for Flags {
+    fn drop(&mut self) {
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &self.notify());
+            DestroyWindow(self.popup);
+        }
+    }
+}
+#[test]
+fn edges() {
+    let b = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    assert_eq!(place(POINT { x: -1, y: 0 }, b, 12, true), (-39, 0));
+    assert_eq!(place(POINT { x: -100, y: 1079 }, b, 12, true), (-86, 1064));
+    assert_eq!(language(0x419), "ru");
+    assert_eq!(language(0x409), "en");
+}
