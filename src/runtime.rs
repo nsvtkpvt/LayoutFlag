@@ -50,7 +50,7 @@ const CONTROL: u32 = WM_APP + 2;
 const PREVIEW: u32 = WM_APP + 3;
 #[cfg(feature = "flags")]
 const RESTART: u32 = WM_APP + 4;
-#[cfg(feature = "gui")]
+#[cfg(feature = "flags")]
 const CONTEXT: u32 = WM_APP + 5;
 const TEXT_CHANGED: u32 = WM_APP + 6;
 const EXIT: u32 = WM_APP + 7;
@@ -125,9 +125,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: usize, l: isize) -> isiz
         QUERY_HASH => HASH.load(Ordering::Relaxed) as isize,
         #[cfg(not(feature = "gui"))]
         QUERY_ERR => ERR.load(Ordering::Relaxed) as isize,
-        #[cfg(feature = "gui")]
+        #[cfg(feature = "flags")]
         flag::TRAY => {
             match l as u32 {
+                #[cfg(feature = "gui")]
                 WM_LBUTTONDBLCLK => post(OPEN, 0, 0),
                 WM_RBUTTONUP => post(CONTEXT, 0, 0),
                 _ => {}
@@ -150,7 +151,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: usize, l: isize) -> isiz
         _ => DefWindowProcW(h, msg, w, l),
     }
 }
-#[cfg(feature = "gui")]
+#[cfg(feature = "flags")]
 unsafe fn message(h: HWND, s: &str) {
     #[cfg(test)]
     panic!("unexpected modal dialog: {h:?} {s}");
@@ -403,11 +404,15 @@ impl App {
             65
         });
     }
-    #[cfg(feature = "gui")]
+    #[cfg(feature = "flags")]
     unsafe fn menu(&self) {
         let m = CreatePopupMenu();
+        if m.is_null() {
+            return;
+        }
         let mut p = POINT::default();
         GetCursorPos(&mut p);
+        #[cfg(feature = "gui")]
         for (id, text) in [
             (OPEN, "Настройки"),
             (
@@ -422,6 +427,12 @@ impl App {
         ] {
             AppendMenuW(m, MF_STRING, id as usize, wide(text).as_ptr());
         }
+        #[cfg(not(feature = "gui"))]
+        let actions = cli::tray_items(self.s.enabled);
+        #[cfg(not(feature = "gui"))]
+        for (i, (text, _)) in actions.iter().enumerate() {
+            AppendMenuW(m, MF_STRING, i + 1, wide(text).as_ptr());
+        }
         SetForegroundWindow(self.h);
         let id = TrackPopupMenu(
             m,
@@ -433,10 +444,17 @@ impl App {
             null(),
         );
         DestroyMenu(m);
+        #[cfg(feature = "gui")]
         if id != 0 {
             post(id as u32, 0, 0);
         }
         post(WM_NULL, 0, 0);
+        #[cfg(not(feature = "gui"))]
+        if let Some((_, action)) = actions.get((id as usize).wrapping_sub(1)) {
+            if let Err(e) = cli::tray_action(*action, &self.dir) {
+                message(self.h, &e.to_string());
+            }
+        }
     }
     // State is owned by this outer loop. Dialog callbacks only enqueue work,
     // including while a native file picker runs its own nested message loop.
@@ -480,7 +498,7 @@ impl App {
                     TEXT_CHANGED => self.input.dirty(),
                     #[cfg(feature = "flags")]
                     RESTART => self.tray(true),
-                    #[cfg(feature = "gui")]
+                    #[cfg(feature = "flags")]
                     CONTEXT => self.menu(),
                     EXIT => break,
                     #[cfg(not(feature = "gui"))]

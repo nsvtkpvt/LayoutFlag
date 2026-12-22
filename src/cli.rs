@@ -4,6 +4,117 @@ use std::{env, fs, process::Command, thread, time::Duration};
 const NAME: &str = env!("EDITION");
 #[cfg(test)]
 const NAME: &str = "LayoutFlag.Test.Hidden.v12";
+#[cfg(feature = "flags")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TrayAction {
+    Command(&'static [&'static str]),
+    Edit(&'static str),
+    Console,
+    Folder,
+    Exit,
+}
+
+#[cfg(feature = "flags")]
+pub(super) fn tray_items(enabled: bool) -> Vec<(&'static str, TrayAction)> {
+    let startup = env::current_exe()
+        .ok()
+        .is_some_and(|p| reg_get(RUN, NAME) == Some(format!("\"{}\" start", p.display())));
+    vec![
+        if enabled {
+            ("Приостановить", TrayAction::Command(&["enable", "off"]))
+        } else {
+            ("Возобновить", TrayAction::Command(&["enable", "on"]))
+        },
+        (
+            "Открыть настройки (INI)",
+            TrayAction::Edit("LayoutFlag.ini"),
+        ),
+        #[cfg(feature = "words")]
+        ("Открыть словарь (JSON)", TrayAction::Edit("Words.json")),
+        (
+            "Применить изменения из файлов",
+            TrayAction::Command(&["reload"]),
+        ),
+        ("Открыть консоль управления", TrayAction::Console),
+        if startup {
+            (
+                "Отключить автозапуск",
+                TrayAction::Command(&["startup", "off"]),
+            )
+        } else {
+            (
+                "Включить автозапуск",
+                TrayAction::Command(&["startup", "on"]),
+            )
+        },
+        ("Открыть папку программы", TrayAction::Folder),
+        ("Выход", TrayAction::Exit),
+    ]
+}
+#[cfg(feature = "flags")]
+pub(super) fn tray_action(action: TrayAction, dir: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    match action {
+        TrayAction::Exit => unsafe { post(EXIT, 0, 0) },
+        TrayAction::Edit(name) => {
+            let file = dir.join(name);
+            if !file.is_file() {
+                return Err(error(format!("Файл {name} не найден")));
+            }
+            Command::new(system().join("System32/notepad.exe"))
+                .arg(file)
+                .spawn()?;
+        }
+        TrayAction::Folder => {
+            Command::new(system().join("explorer.exe"))
+                .arg(dir)
+                .spawn()?;
+        }
+        TrayAction::Console => {
+            Command::new(system().join("System32/cmd.exe"))
+                .current_dir(dir)
+                .args(["/d", "/k", "echo", concat!(env!("EDITION"), ".exe"), "help"])
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .spawn()?;
+        }
+        TrayAction::Command(args) => {
+            // reload waits for our message loop, so never wait on the UI thread.
+            let exe = env::current_exe()?;
+            thread::Builder::new().spawn(move || {
+                let result = Command::new(exe)
+                    .args(args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                let reason = match result {
+                    Ok(out) if out.status.success() => return,
+                    Ok(out) => String::from_utf8_lossy(&out.stderr).into_owned(),
+                    Err(e) => e.to_string(),
+                };
+                unsafe { message(null_mut(), &reason) }
+            })?;
+        }
+    }
+    Ok(())
+}
+#[cfg(all(test, feature = "flags"))]
+#[test]
+fn tray_choices() {
+    for enabled in [false, true] {
+        let items = tray_items(enabled);
+        assert_eq!(items.len(), if cfg!(feature = "words") { 8 } else { 7 });
+        let expected = if enabled {
+            TrayAction::Command(&["enable", "off"])
+        } else {
+            TrayAction::Command(&["enable", "on"])
+        };
+        assert_eq!(items[0].1, expected);
+        assert_eq!(items.last().unwrap().1, TrayAction::Exit);
+        assert_eq!(
+            items.iter().any(|i| i.1 == TrayAction::Edit("Words.json")),
+            cfg!(feature = "words")
+        );
+    }
+}
 fn window() -> HWND {
     unsafe { FindWindowW(wide(NAME).as_ptr(), wide("LayoutFlag").as_ptr()) }
 }
