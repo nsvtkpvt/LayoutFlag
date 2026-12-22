@@ -125,6 +125,67 @@ fn list(items: &mut Vec<String>, action: &str, file: &str) -> io::Result<()> {
     }
     Ok(())
 }
+// Words has no tray. Keep the shell out of the resident process when only
+// the explicit registry command needs it.
+#[cfg(not(feature = "flags"))]
+unsafe fn open_registry(path: &[u16]) -> io::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    let shell = LoadLibraryExW(
+        wide("shell32.dll").as_ptr(),
+        null_mut(),
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
+    );
+    if shell.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let result = if let Some(proc) = GetProcAddress(shell, c"ShellExecuteW".as_ptr().cast()) {
+        type Execute = unsafe extern "system" fn(
+            HWND,
+            *const u16,
+            *const u16,
+            *const u16,
+            *const u16,
+            i32,
+        ) -> HINSTANCE;
+        let execute = std::mem::transmute::<unsafe extern "system" fn() -> isize, Execute>(proc);
+        run_editor(execute, path)
+    } else {
+        Err(io::Error::last_os_error())
+    };
+    FreeLibrary(shell);
+    result
+}
+#[cfg(feature = "flags")]
+unsafe fn open_registry(path: &[u16]) -> io::Result<()> {
+    run_editor(windows_sys::Win32::UI::Shell::ShellExecuteW, path)
+}
+unsafe fn run_editor(
+    execute: unsafe extern "system" fn(
+        HWND,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        i32,
+    ) -> HINSTANCE,
+    path: &[u16],
+) -> io::Result<()> {
+    if execute(
+        null_mut(),
+        wide("open").as_ptr(),
+        path.as_ptr(),
+        null(),
+        null(),
+        SW_SHOWNORMAL,
+    ) as usize
+        <= 32
+    {
+        return Err(error("Не удалось открыть редактор реестра"));
+    }
+    Ok(())
+}
 fn help() {
     println!("{NAME} v{}\nstart | run | stop | status | reload | show | enable on/off\ngame on/off | games add/remove EXE | startup on/off\nhotkeys | advanced | registry toggle/response | delay [0..2000]",env!("LAYOUTFLAG_VERSION"));
     #[cfg(feature = "flags")]
@@ -298,18 +359,8 @@ pub fn main() -> io::Result<()> {
                     "LastKey",
                     Some(&full),
                 )?;
-                let result = unsafe {
-                    windows_sys::Win32::UI::Shell::ShellExecuteW(
-                        null_mut(),
-                        wide("open").as_ptr(),
-                        wide(&system().join("regedit.exe").to_string_lossy()).as_ptr(),
-                        null(),
-                        null(),
-                        SW_SHOWNORMAL,
-                    )
-                };
-                if result as usize <= 32 {
-                    return Err(error("Не удалось открыть редактор реестра"));
+                unsafe {
+                    open_registry(&wide(&system().join("regedit.exe").to_string_lossy()))?;
                 }
             }
             return Ok(());
