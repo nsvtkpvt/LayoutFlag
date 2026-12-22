@@ -1,0 +1,238 @@
+commit 480a48c18cab1c35e17ffe3063401fdc06ee6b7e
+2026-12-22T09:00:03+03:00 tag: v1.0
+LayoutFlag v1.0: первый публичный выпуск для Windows 11 x64
+
+
+ .cargo/config.toml            |   5 +
+ .gitattributes                |   3 +
+ .github/workflows/windows.yml |  60 +++++++++++
+ .gitignore                    |  17 ++++
+ Cargo.lock                    | 502 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ Cargo.toml                    |  26 +++++
+ LICENSE                       | 674 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ LayoutFlag.ico                | Bin 0 -> 11509 bytes
+ README.md                     |  35 +++++++
+ README.txt                    |  34 +++++++
+ RELEASING.md                  |  12 +++
+ app.manifest                  |   6 ++
+ app.rc                        | 106 ++++++++++++++++++++
+ build.ps1                     |  35 +++++++
+ build.rs                      |  38 +++++++
+ default.json                  |   8 ++
+ releases/v1.0.md              |  12 +++
+ src/audio.rs                  | 163 ++++++++++++++++++++++++++++++
+ src/config.rs                 | 266 ++++++++++++++++++++++++++++++++++++++++++++++++
+ src/flag.rs                   | 324 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/input.rs                  | 443 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/main.rs                   | 452 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/panel.rs                  | 529 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 23 files changed, 3750 insertions(+)
+commit fcb0830730ff3b50ee5f78f1208b6557c1b99024
+2026-12-22T11:08:36+03:00 tag: v1.1
+LayoutFlag v1.1: консольные Full, Flags и Words с общим выпуском для Windows
+
+
+ .github/workflows/windows.yml |   4 +-
+ CONSOLE.txt                   |  58 ++++++++++++
+ Cargo.lock                    |   2 +-
+ Cargo.toml                    |  16 +++-
+ README.md                     |  28 +++++-
+ RELEASING.md                  |   2 +
+ build.ps1                     |  29 +++---
+ build.rs                      |  19 +++-
+ releases/v1.1.md              |  14 +++
+ src/audio.rs                  |   8 +-
+ src/cli.rs                    | 326 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/config.rs                 |  53 ++++++++---
+ src/input.rs                  |  49 +++++++---
+ src/main.rs                   | 454 ++-------------------------------------------------------------------------------------------
+ src/runtime.rs                | 593 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 15 files changed, 1166 insertions(+), 489 deletions(-)
+commit 036de6e10eea1de0fb9361b0e841836c0d1ab62c
+2026-12-22T15:02:37+03:00
+LayoutFlag 1.2: local test build with safer storage, input checks, opacity and independent sounds
+
+
+ CONSOLE.txt       |  12 ++++++
+ Cargo.lock        |   3 +-
+ Cargo.toml        |   5 ++-
+ README.md         |   5 ++-
+ README.txt        |   8 +++-
+ RELEASING.md      |   2 +-
+ app.rc            |  29 +++++++++-----
+ build.ps1         |   2 +-
+ src/audio.rs      |  53 ++++++++++++++++----------
+ src/cli.rs        | 279 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----------------
+ src/config.rs     | 262 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----------------------
+ src/flag.rs       |  39 +++++++++++++++----
+ src/input.rs      | 236 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++---------
+ src/main.rs       |   1 +
+ src/panel.rs      | 173 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-------------
+ src/runtime.rs    | 112 +++++++++++++++++++++++++++++++++++++++++++++++-------
+ src/storage.rs    |  82 ++++++++++++++++++++++++++++++++++++++++
+ tests/portable.rs | 137 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 18 files changed, 1259 insertions(+), 181 deletions(-)
+commit 0bec0521b2e7cf270183393fe403d3c35fe3ab85
+2026-12-22T15:41:02+03:00
+Measure media costs, speed up PCM16 and test legacy settings and dictionary initialization
+
+
+ .gitignore        |  1 +
+ src/audio.rs      | 42 ++++++++++++++++++++++++++++++++++++++++++
+ src/flag.rs       | 24 ++++++++++++++++++++++++
+ tests/portable.rs | 49 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 116 insertions(+)
+commit e928bf070134f0fdac01cf0ee9c1229c00eb7f4f
+2026-12-22T15:54:31+03:00
+Recover GUI after external edits, guard dictionary creation and improve resident recovery
+
+
+ CONSOLE.txt       |   4 +++
+ README.txt        |   5 +++-
+ app.rc            |   2 +-
+ src/cli.rs        |  13 ++++++---
+ src/config.rs     |  14 ++++++++--
+ src/input.rs      |  39 +++++++++++++++++++++------
+ src/panel.rs      | 196 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----------------------------
+ src/runtime.rs    |  53 ++++++++++++++++++++++++++----------
+ src/storage.rs    |  21 +++++++++++----
+ tests/portable.rs |   1 +
+ 10 files changed, 273 insertions(+), 75 deletions(-)
+commit 4d6b09e379afebdfb08317633fc46740515d825b
+2026-12-22T16:15:09+03:00
+Load shell32 only for explicit registry commands in Words
+
+
+ src/cli.rs | 75 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 63 insertions(+), 12 deletions(-)
+commit b44d5d5280d6eed3f2780a2d6aa3e55c40c8b7ce
+2026-12-22T19:13:57+03:00
+Keep v1.1 sound and flag controls, skip identical writes and unity PCM scaling, test editor dispatch and reloads
+
+
+ CONSOLE.txt       |   6 ------
+ README.md         |   3 +--
+ README.txt        |   4 ----
+ app.rc            |  27 ++++++++++-----------------
+ src/audio.rs      |  72 ++++++++++++++++++++++++++++++++++++------------------------------------
+ src/cli.rs        | 108 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++---------------------------------------------
+ src/config.rs     |  34 +++-------------------------------
+ src/flag.rs       |  22 +---------------------
+ src/input.rs      |  44 +++++++++++++++++++++++++++++++++++---------
+ src/panel.rs      | 110 ++++++++++++++++++++++++++------------------------------------------------------------------------------------
+ src/runtime.rs    |  12 +-----------
+ src/storage.rs    |  41 ++++++++++++++++++++++++++++++++++++++++-
+ tests/portable.rs |  55 +++++++++++++++----------------------------------------
+ 13 files changed, 231 insertions(+), 307 deletions(-)
+commit 834f1bd20c93ddf682a20c84b76fde2b9c00f36c
+2026-12-22T20:43:33+03:00
+Guard Edit replacements against truncation and defer failed saves during game sleep
+
+
+ src/audio.rs   |  26 ++++++++++++++++++++++++++
+ src/flag.rs    |  20 ++++++++++++++++++++
+ src/input.rs   | 116 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/panel.rs   |   1 +
+ src/runtime.rs |  54 ++++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 5 files changed, 215 insertions(+), 2 deletions(-)
+commit 70226a45cfdfa5276d97b19c9f595295fd240b2e
+2026-12-22T20:53:45+03:00 tag: v1.2
+LayoutFlag v1.2: описание выпуска и порядок обновления
+
+
+ releases/v1.2.md | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+commit 3f0f645442c05ffc352fa7b2e64dba74fbd146d3
+2026-12-22T21:01:25+03:00
+Добавить управление Full и Flags через контекстное меню трея
+
+
+ CONSOLE.txt    |   4 +++-
+ README.md      |   2 +-
+ src/cli.rs     | 111 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/runtime.rs |  28 +++++++++++++++++++++++-----
+ 4 files changed, 138 insertions(+), 7 deletions(-)
+commit d966639dcd602e43e1853f3f4b1e23d3a9cb1437
+2026-12-22T21:05:49+03:00 tag: v1.2.1
+LayoutFlag v1.2.1: выпуск с меню трея для Full и Flags
+
+
+ Cargo.lock         |  2 +-
+ Cargo.toml         |  2 +-
+ releases/v1.2.1.md | 11 +++++++++++
+ 3 files changed, 13 insertions(+), 2 deletions(-)
+commit 31f634c3f2c8ad0eb044fd8f095c0e7ac045a3f9
+2026-12-22T21:13:10+03:00 tag: v1.2.2
+Создавать отдельную консоль Windows из фонового процесса Full и Flags
+
+
+ Cargo.lock         |  2 +-
+ Cargo.toml         |  2 +-
+ releases/v1.2.2.md |  5 +++++
+ src/cli.rs         | 69 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-----
+ 4 files changed, 71 insertions(+), 7 deletions(-)
+commit 5f775f84cd70baf2f4c7abb4c25dd1eb45fd2b25
+2026-12-22T22:14:49+03:00
+Защитить INI от перезаписи, согласовать status и исправить диагностику словаря и подсказку консоли
+
+
+ CONSOLE.txt       |  3 +++
+ src/cli.rs        | 94 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++------------
+ src/config.rs     | 17 +++++++++++++++++
+ tests/portable.rs | 47 +++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 149 insertions(+), 12 deletions(-)
+commit 7008c63fd54d165e3ae6b3d006ee1958fbe552f1
+2026-12-22T23:01:04+03:00
+Добавить интерактивное меню в Full, Flags и Words и открывать его при повторном запуске
+
+
+ CONSOLE.txt         |   7 +++
+ Cargo.lock          |   2 +-
+ Cargo.toml          |   2 +-
+ README.md           |   2 +-
+ src/cli.rs          | 106 +++++++++++++-------------------------------
+ src/console_menu.rs | 318 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ tests/portable.rs   |  51 ++++++++++++++++++++++
+ 7 files changed, 410 insertions(+), 78 deletions(-)
+commit 4838055541756bc82570170e6eea5f3337cea698
+2026-12-22T23:09:15+03:00 tag: v1.2.3
+Описать обновление LayoutFlag v1.2.3
+
+
+ releases/v1.2.3.md | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+commit 6a5e354729fe2ad6c150e4553b471aed554b950a
+2026-12-22T23:33:13+03:00
+Раздельно настраивать прозрачность флага и значка трея в GUI, Full и Flags
+
+
+ CONSOLE.txt         |   6 ++++++
+ Cargo.lock          |   2 +-
+ Cargo.toml          |   2 +-
+ README.md           |   2 ++
+ README.txt          |   3 +++
+ app.rc              |  30 +++++++++++++++++-------------
+ src/cli.rs          |  15 ++++++++++++++-
+ src/config.rs       |  44 ++++++++++++++++++++++++++++++++++++++++----
+ src/console_menu.rs |  14 ++++++++++++++
+ src/flag.rs         | 117 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----------
+ src/panel.rs        |  53 +++++++++++++++++++++++++++++++++++++++++++++++++++--
+ src/runtime.rs      |   1 +
+ tests/portable.rs   |  35 ++++++++++++++++++++++++++++++++++-
+ 13 files changed, 291 insertions(+), 33 deletions(-)
+commit 07524405b03207ff191393ee90a73678bf787ab4
+2026-12-22T23:37:25+03:00
+Добавить серую рамку шириной один пиксель для флагов у курсора и в трее
+
+
+ Cargo.lock  |  2 +-
+ Cargo.toml  |  2 +-
+ src/flag.rs | 20 +++++++++++++++++++-
+ 3 files changed, 21 insertions(+), 3 deletions(-)
+commit ea3e1cee6aed40f9fd06f26793d069e0d164f9a8
+2026-12-22T23:38:11+03:00 tag: v1.2.5
+Описать рамку и прозрачность в выпуске v1.2.5
+
+
+ releases/v1.2.5.md | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
