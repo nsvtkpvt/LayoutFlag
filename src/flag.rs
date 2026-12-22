@@ -337,6 +337,26 @@ fn profile_media_png() {
     println!("PNG us median={} p95={}", times[99], times[189]);
 }
 #[test]
+fn custom_and_invalid_png() {
+    let dir = std::path::PathBuf::from(format!("target/flags-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Flags")).unwrap();
+    let path = dir.join("Flags/de.png");
+    assert_eq!(language(0x407), "de");
+    let mut enc = png::Encoder::new(File::create_new(&path).unwrap(), 1, 1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header()
+        .unwrap()
+        .write_image_data(&[12, 34, 56, 255])
+        .unwrap();
+    assert_eq!(png(&path).unwrap(), vec![0xff0c2238; 384]);
+    std::fs::write(&path, b"broken").unwrap();
+    assert!(png(&path).is_none());
+    unsafe {
+        assert!(!icon(&dir, "de").icon.is_null());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn edges() {
     let b = RECT {
         left: -1920,

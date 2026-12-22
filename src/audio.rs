@@ -169,6 +169,32 @@ impl Drop for Player {
     }
 }
 #[test]
+fn file_limits() {
+    let root = std::path::PathBuf::from(format!("target/wav-{}", std::process::id()));
+    let sounds = root.join("Sounds");
+    fs::create_dir_all(&sounds).unwrap();
+    let file = sounds.join("sample.wav");
+    fs::write(&file, soft()).unwrap();
+    for vol in [0, 45, 100] {
+        assert_eq!(
+            load(&root, "sample.wav", vol).unwrap(),
+            load(&root, "", vol).unwrap()
+        );
+    }
+    assert!(load(&root, "../sample.wav", 100).is_err());
+    fs::write(&file, b"RIFF").unwrap();
+    assert!(load(&root, "sample.wav", 100).is_err());
+    fs::write(&file, soft()).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(load(&root, "sample.wav", 45).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn scale_pcm16() {
     let mut wav = soft();
     for volume in [0, 1, 45, 99, 100] {

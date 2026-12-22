@@ -152,12 +152,43 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: usize, l: isize) -> isiz
 }
 #[cfg(feature = "gui")]
 unsafe fn message(h: HWND, s: &str) {
+    #[cfg(test)]
+    panic!("unexpected modal dialog: {h:?} {s}");
+    #[cfg(not(test))]
     MessageBoxW(
         h,
         wide(s).as_ptr(),
         wide("LayoutFlag").as_ptr(),
         MB_OK | MB_ICONINFORMATION,
     );
+}
+#[cfg(all(test, feature = "gui"))]
+#[test]
+fn paused_save_retry() {
+    use std::fs;
+    unsafe {
+        let dir = PathBuf::from(format!("target/paused-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut app = make_app(dir.clone(), Settings::start(&dir).unwrap(), null_mut());
+        let path = dir.join("LayoutFlag.ini");
+        let original = fs::read(&path).unwrap();
+        app.s.gap = 94;
+        app.dirty = true;
+        app.paused = true;
+        fs::write(&path, "Gap=19").unwrap();
+        app.flush();
+        assert!(app.dirty && app.deferred_error);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "Gap=19");
+        fs::write(&path, original).unwrap();
+        app.flush();
+        assert!(app.dirty && app.deferred_error);
+        app.paused = false;
+        app.flush();
+        assert!(!app.dirty && !app.deferred_error);
+        assert_eq!(Settings::load(&dir).unwrap().gap, 94);
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 struct App {
     dir: PathBuf,
@@ -191,6 +222,8 @@ struct App {
     selected: Option<usize>,
     #[cfg(feature = "gui")]
     dirty: bool,
+    #[cfg(feature = "gui")]
+    deferred_error: bool,
 }
 impl App {
     #[cfg(feature = "flags")]
@@ -229,9 +262,16 @@ impl App {
     #[cfg(feature = "gui")]
     unsafe fn flush(&mut self) {
         KillTimer(self.h, 2);
+        if self.paused && self.deferred_error {
+            return;
+        }
         if self.dirty {
             match crate::storage::lock(&self.dir).and_then(|_guard| self.s.save(&self.dir)) {
-                Ok(()) => self.dirty = false,
+                Ok(()) => {
+                    self.dirty = false;
+                    self.deferred_error = false;
+                }
+                Err(_) if self.paused => self.deferred_error = true,
                 Err(e) => message(self.panel, &format!("Настройки не сохранены: {e}")),
             }
         }
@@ -261,6 +301,11 @@ impl App {
         let pause = self.s.game && IsIconic(win) == 0 && input::listed(&self.s.games, &path);
         if pause != self.paused {
             self.paused = pause;
+            #[cfg(feature = "gui")]
+            if !pause && self.deferred_error {
+                self.deferred_error = false;
+                self.flush();
+            }
             #[cfg(feature = "flags")]
             {
                 self.layout = 0;
@@ -512,7 +557,10 @@ impl App {
             }
         }
         #[cfg(feature = "gui")]
-        self.flush();
+        {
+            self.paused = false;
+            self.flush();
+        }
         Ok(())
     }
 }
@@ -682,6 +730,8 @@ unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
         selected: None,
         #[cfg(feature = "gui")]
         dirty: false,
+        #[cfg(feature = "gui")]
+        deferred_error: false,
     }
 }
 #[cfg(feature = "gui")]

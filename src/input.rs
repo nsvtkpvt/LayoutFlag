@@ -121,6 +121,51 @@ unsafe fn classic(j: &Job, g: &AtomicUsize, history: &mut History) -> Option<()>
     edit_field(j, g, history, h, || gui(j.tid).hwndFocus == h)
 }
 #[cfg(feature = "words")]
+unsafe fn fits_edit(h: HWND, before: &[u16], value: &[u16], after: &[u16]) -> bool {
+    use windows_sys::Win32::{Foundation::SIZE, Graphics::Gdi::*};
+    let len = before.len() + value.len() + after.len();
+    if len > send(h, EM_GETLIMITTEXT, 0, 0).unwrap_or(0) {
+        return false;
+    }
+    let style = GetWindowLongW(h, GWL_STYLE);
+    if style & ES_AUTOHSCROLL != 0 || (style & ES_MULTILINE != 0 && style & ES_AUTOVSCROLL != 0) {
+        return true;
+    }
+    // A fixed-width single-line Edit can delete the selection before rejecting
+    // the insertion. Check the complete line, including text after the caret.
+    let mut rect = RECT::default();
+    let Some(margins) = send(h, EM_GETMARGINS, 0, 0) else {
+        return false;
+    };
+    let Some(font) = send(h, WM_GETFONT, 0, 0) else {
+        return false;
+    };
+    if GetClientRect(h, &mut rect) == 0 || len > i32::MAX as usize {
+        return false;
+    }
+    let result = [before, value, after].concat();
+    let width =
+        rect.right - rect.left - (margins & 65535) as i32 - ((margins >> 16) & 65535) as i32;
+    let dc = GetDC(h);
+    if dc.is_null() {
+        return false;
+    }
+    let old = if font == 0 {
+        std::ptr::null_mut()
+    } else {
+        SelectObject(dc, font as _)
+    };
+    let mut size = SIZE::default();
+    let fits = (font == 0 || !old.is_null())
+        && GetTextExtentPoint32W(dc, result.as_ptr(), result.len() as i32, &mut size) != 0
+        && size.cx < width;
+    if !old.is_null() {
+        SelectObject(dc, old);
+    }
+    ReleaseDC(h, dc);
+    fits
+}
+#[cfg(feature = "words")]
 unsafe fn edit_field(
     j: &Job,
     g: &AtomicUsize,
@@ -165,6 +210,9 @@ unsafe fn edit_field(
     let (before, after) = replacement(&prefix, &j.map)?;
     let start = before.encode_utf16().count();
     let val = wide(&after);
+    if !fits_edit(h, &buf[..start], &val[..val.len() - 1], &buf[pos..len]) {
+        return None;
+    }
     let mut check = vec![0u16; len + 2];
     if !j.active(g)
         || !focused()
@@ -252,6 +300,74 @@ fn hidden_edit() {
                 assert_ne!(send(h, EM_UNDO, 0, 0), Some(0));
             }
             assert_eq!(read(), value);
+            DestroyWindow(h);
+        }
+    }
+}
+#[cfg(all(test, feature = "words"))]
+#[test]
+fn hidden_edit_limits() {
+    unsafe {
+        use std::ptr::null_mut;
+        let gen = AtomicUsize::new(1);
+        for (len, suffix, stale, scroll, limited) in [
+            (4095, "", false, true, false),
+            (4096, "", false, true, false),
+            (4097, "", false, true, false),
+            (64, " tail", false, true, false),
+            (64, "", true, true, false),
+            (4095, "", false, false, false),
+            (64, "", false, true, true),
+        ] {
+            let prefix = "x".repeat(len - 5 - suffix.len());
+            let original = format!("{prefix} foo {suffix}");
+            let h = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide(&original).as_ptr(),
+                WS_POPUP | if scroll { ES_AUTOHSCROLL as u32 } else { 0 },
+                0,
+                0,
+                200,
+                30,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            assert!(!h.is_null());
+            let pos = len - suffix.len();
+            if limited {
+                send(h, EM_SETLIMITTEXT, len, 0).unwrap();
+            }
+            send(h, EM_SETSEL, pos, pos as isize).unwrap();
+            let j = Job {
+                queued: Instant::now(),
+                win: GetForegroundWindow() as usize,
+                tid: GetCurrentThreadId(),
+                pid: GetCurrentProcessId(),
+                generation: if stale { 0 } else { 1 },
+                replace: true,
+                search: false,
+                mode: 0,
+                map: Arc::new(HashMap::from([("foo".into(), "longer".into())])),
+            };
+            let mut history = History::default();
+            history.grew(h as usize, len - 1, pos - 1);
+            edit_field(&j, &gen, &mut history, h, || true);
+            let mut buf = vec![0; len + 10];
+            send(h, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize).unwrap();
+            let changed = len <= 4096 && !stale && scroll && !limited;
+            assert_eq!(
+                decode(&buf),
+                if changed {
+                    format!("{prefix} longer {suffix}")
+                } else {
+                    original
+                }
+            );
+            let caret = pos + if changed { 3 } else { 0 };
+            assert_eq!(send(h, EM_GETSEL, 0, 0), Some(caret | (caret << 16)));
             DestroyWindow(h);
         }
     }

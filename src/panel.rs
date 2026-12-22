@@ -448,6 +448,7 @@ impl App {
             KillTimer(self.h, 2);
         }
         self.dirty = false;
+        self.deferred_error = false;
         self.s = loaded;
         self.player = Default::default();
         self.sync_controls();
