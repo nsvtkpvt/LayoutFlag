@@ -96,18 +96,38 @@ pub(super) fn tray_action(action: TrayAction, dir: &std::path::Path) -> io::Resu
     Ok(())
 }
 #[cfg(feature = "flags")]
+fn console_environment(exe: &std::path::Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let name = exe.file_name().ok_or_else(|| error("Нет имени EXE"))?;
+    // Keep the filename out of cmd's command line: even %PATH% can be a
+    // literal part of a filename. Only the child sees the added variable.
+    let mut vars: Vec<_> = env::vars_os()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("LAYOUTFLAG_EXE"))
+        .collect();
+    vars.push(("LAYOUTFLAG_EXE".into(), name.to_owned()));
+    vars.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (key, value) in vars {
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+#[cfg(feature = "flags")]
 fn open_console(dir: &std::path::Path, hidden: bool) -> io::Result<HANDLE> {
     use std::os::windows::ffi::OsStrExt;
     let cmd = system().join("System32/cmd.exe");
     let encode = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     // A background instance has no console. Let Windows create all three
     // standard handles instead of passing the resident's streams to cmd.
+    let environment = console_environment(&env::current_exe()?)?;
     let mut line = wide(concat!(
-        "cmd.exe /d /k title ",
+        "cmd.exe /d /v:off /k title ",
         env!("EDITION"),
-        " & echo ",
-        env!("EDITION"),
-        ".exe help"
+        r#" & echo ".\%LAYOUTFLAG_EXE%" help"#
     ));
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -123,8 +143,8 @@ fn open_console(dir: &std::path::Path, hidden: bool) -> io::Result<HANDLE> {
             null(),
             null(),
             0,
-            CREATE_NEW_CONSOLE,
-            null(),
+            CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
             encode(dir).as_ptr(),
             &startup,
             &mut info,
@@ -201,6 +221,18 @@ fn query(h: HWND, msg: u32) -> io::Result<usize> {
         return Err(error("Нет ответа экземпляра"));
     }
     Ok(result)
+}
+fn status_snapshot(mut read: impl FnMut(u32) -> io::Result<usize>) -> io::Result<(usize, usize)> {
+    for _ in 0..4 {
+        let revision = read(QUERY_REV)?;
+        let code = read(QUERY_ERR)?;
+        if read(QUERY_REV)? == revision {
+            return Ok((revision, code));
+        }
+    }
+    Err(error(
+        "Состояние изменилось во время проверки. Повторите status",
+    ))
 }
 fn reload(s: &Settings, required: bool) -> io::Result<()> {
     let h = owned()?;
@@ -475,17 +507,15 @@ pub fn main() -> io::Result<()> {
                 reg_get(RUN, NAME).as_ref() == Some(&boot)
             );
             if !h.is_null() {
-                println!(
-                    "revision={} error={}",
-                    query(h, QUERY_REV)?,
-                    query(h, QUERY_ERR)?
-                );
+                let (revision, code) = status_snapshot(|msg| query(h, msg))?;
+                println!("revision={revision} error={code}");
             }
             match Settings::load(dir) {
                 Err(e) => eprintln!("LayoutFlag.ini: {e}"),
                 #[cfg(feature = "words")]
                 Ok(s) if s.dictionary_error.is_some() => {
-                    eprintln!("Words.json: {}", s.dictionary_error.unwrap_or_default())
+                    let reason = s.dictionary_error.unwrap_or_default();
+                    eprintln!("Words.json: {}", reason.trim_start_matches("Words.json: "))
                 }
                 _ => {}
             }
@@ -723,6 +753,46 @@ pub fn main() -> io::Result<()> {
     s.save(dir)?;
     drop(guard);
     reload(&s, false)
+}
+#[test]
+fn status_does_not_mix_revisions() {
+    let mut replies = [
+        (QUERY_REV, 1),
+        (QUERY_ERR, 1),
+        (QUERY_REV, 2),
+        (QUERY_REV, 2),
+        (QUERY_ERR, 1),
+        (QUERY_REV, 2),
+    ]
+    .into_iter();
+    let pair = status_snapshot(|msg| {
+        let (expected, value) = replies.next().unwrap();
+        assert_eq!(msg, expected);
+        Ok(value)
+    })
+    .unwrap();
+    assert_eq!(pair, (2, 1));
+    let mut rev = 0;
+    assert!(status_snapshot(|_| {
+        rev += 1;
+        Ok(rev)
+    })
+    .is_err());
+    assert_eq!(rev, 12);
+}
+#[cfg(feature = "flags")]
+#[test]
+fn renamed_console_hint() {
+    let path = std::path::Path::new(r"C:\Test\Копия & 100% !.exe");
+    let block = console_environment(path).unwrap();
+    let text = String::from_utf16(&block).unwrap();
+    assert!(text.ends_with("\0\0"));
+    assert_eq!(
+        text.split('\0')
+            .filter(|s| s.starts_with("LAYOUTFLAG_EXE="))
+            .collect::<Vec<_>>(),
+        ["LAYOUTFLAG_EXE=Копия & 100% !.exe"]
+    );
 }
 #[test]
 fn bounds() {

@@ -232,6 +232,23 @@ impl Settings {
                     return Err(error(format!("Конфликт параметра {k}")));
                 }
                 let yes = v.eq_ignore_ascii_case("true");
+                // A CLI write serializes the whole INI, including settings of
+                // other editions. Never silently normalize invalid scalar values.
+                #[cfg(not(feature = "gui"))]
+                {
+                    let valid = match k {
+                        "Mode" => v.parse::<usize>().is_ok_and(|n| n <= 3),
+                        "Volume" => v.parse::<u8>().is_ok_and(|n| n <= 100),
+                        "Gap" => v.parse::<i32>().is_ok_and(|n| (0..=120).contains(&n)),
+                        "Enabled" | "Game" | "Flip" | "Sound" | "Replace" => {
+                            yes || v.eq_ignore_ascii_case("false")
+                        }
+                        _ => true,
+                    };
+                    if !valid {
+                        return Err(error(format!("Недопустимое значение параметра {k}")));
+                    }
+                }
                 match k {
                     "Mode" => s.mode = v.parse().unwrap_or(0).min(3),
                     "Enabled" => s.enabled = yes,

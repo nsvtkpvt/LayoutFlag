@@ -43,6 +43,53 @@ impl Drop for Copy {
     }
 }
 #[test]
+fn invalid_ini_is_preserved() {
+    let d = Copy::new("bad-ini");
+    let path = d.0.join("LayoutFlag.ini");
+    for bad in [
+        "Game=maybe",
+        "Enabled=",
+        "Flip=2",
+        "Sound=no",
+        "Replace=on",
+        "Mode=99",
+        "Volume=400",
+        "Volume=101",
+        "Gap=-1",
+        "Gap=121",
+        "Gap=notnumber",
+    ] {
+        let data = format!("Custom=keep\r\n{bad}\r\n");
+        fs::write(&path, &data).unwrap();
+        let out = d.spawn(&["status"]).wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains(bad.split_once('=').unwrap().0));
+        d.run(&["enable", "off"], "", false);
+        assert_eq!(d.ini(), data);
+    }
+    fs::write(
+        path,
+        "Enabled=TrUe\nGame=false\nVolume=100\nMode=3\nGap=120\nCustom=keep",
+    )
+    .unwrap();
+    d.run(&["game", "on"], "", true);
+    assert!(d.ini().contains("Custom=keep"));
+}
+#[cfg(feature = "words")]
+#[test]
+fn one_json_prefix() {
+    let d = Copy::new("json-status");
+    for bad in ["{", r#"{"x":"a","X":"b"}"#] {
+        fs::write(d.0.join("Words.json"), bad).unwrap();
+        let out = d.spawn(&["status"]).wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr)
+                .matches("Words.json:")
+                .count(),
+            1
+        );
+    }
+}
+#[test]
 fn sound_compatibility() {
     let d = Copy::new("legacy-sound");
     fs::write(
