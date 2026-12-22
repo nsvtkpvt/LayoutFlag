@@ -122,6 +122,9 @@ fn rendered_flag() {
         );
         let top = GetPixel(dc, 12, 2);
         let bottom = GetPixel(dc, 12, 14);
+        for (x, y) in [(0, 8), (23, 8), (12, 0), (12, 15)] {
+            assert_eq!(GetPixel(dc, x, y), 0x767676);
+        }
         SelectObject(dc, old);
         DeleteObject(bm);
         DeleteDC(dc);
@@ -183,6 +186,16 @@ unsafe fn load_pixels(dir: &Path, lang: &str) -> Vec<u32> {
             DeleteObject(bm);
         }
         DeleteDC(dc);
+    }
+    // One inset pixel: keep the original dimensions and cursor offset.
+    // Mid-grey remains distinct against both white and black backgrounds.
+    for (y, row) in data.as_chunks_mut::<24>().0.iter_mut().enumerate() {
+        if y == 0 || y == 15 {
+            row.fill(0xff767676);
+        } else {
+            row[0] = 0xff767676;
+            row[23] = 0xff767676;
+        }
     }
     data
 }
@@ -410,6 +423,9 @@ fn custom_and_invalid_png() {
         .write_image_data(&[12, 34, 56, 255])
         .unwrap();
     assert_eq!(png(&path).unwrap(), vec![0xff0c2238; 384]);
+    let framed = unsafe { load_pixels(&dir, "de") };
+    assert_eq!(framed.iter().filter(|&&p| p == 0xff767676).count(), 76);
+    assert_eq!(framed.iter().filter(|&&p| p == 0xff0c2238).count(), 22 * 14);
     std::fs::write(&path, b"broken").unwrap();
     assert!(png(&path).is_none());
     unsafe {
@@ -421,7 +437,7 @@ fn custom_and_invalid_png() {
 fn independent_alpha() {
     unsafe {
         let mut flags = Flags::new(null_mut());
-        let pixels = pixels("ru");
+        let pixels = load_pixels(Path::new("target"), "ru");
         let mut img = CachedFlag {
             popup: make_icon(&pixels),
             pixels,
@@ -446,6 +462,8 @@ fn independent_alpha() {
                 0
             );
             assert_eq!(GetPixel(dc, 12, 2), u32::from(expected) * 0x10101);
+            let edge = GetPixel(dc, 0, 8) & 255;
+            assert!(edge.abs_diff(118 * u32::from(expected) / 255) <= 1);
             assert_eq!(img.tray_icon(0), img.popup.icon);
         }
         SelectObject(dc, old);
