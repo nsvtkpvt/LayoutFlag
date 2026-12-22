@@ -1,24 +1,25 @@
 use crate::config::*;
+#[cfg(feature = "words")]
+use std::collections::HashMap;
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc, Arc,
     },
     time::{Duration, Instant},
 };
-use windows::{
-    core::{Result as WinResult, BSTR},
-    Win32::{
-        System::{Com::*, Ole::*},
-        UI::Accessibility::*,
-    },
-};
+#[cfg(feature = "words")]
+use windows::core::{Result as WinResult, BSTR};
+#[cfg(feature = "flags")]
+use windows::Win32::System::Ole::*;
+use windows::Win32::{System::Com::*, UI::Accessibility::*};
+#[cfg(feature = "words")]
+use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::ClientToScreen,
     System::Threading::*,
-    UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 pub unsafe fn path(pid: u32) -> Option<String> {
@@ -43,6 +44,7 @@ unsafe fn gui(tid: u32) -> GUITHREADINFO {
     GetGUIThreadInfo(tid, &mut g);
     g
 }
+#[cfg(feature = "words")]
 unsafe fn send(h: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
     let mut r = 0;
     (SendMessageTimeoutW(
@@ -58,12 +60,14 @@ unsafe fn send(h: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
 }
 struct Job {
     win: usize,
+    #[cfg(feature = "words")]
     tid: u32,
     pid: u32,
     generation: usize,
     search: bool,
     replace: bool,
     mode: usize,
+    #[cfg(feature = "words")]
     map: Arc<HashMap<String, String>>,
 }
 impl Job {
@@ -81,12 +85,14 @@ struct Reply {
     field: Option<Field>,
     time: Instant,
 }
+#[cfg(feature = "words")]
 #[derive(Default)]
 struct History {
     field: usize,
     len: Option<usize>,
     pos: usize,
 }
+#[cfg(feature = "words")]
 impl History {
     fn grew(&mut self, field: usize, len: usize, pos: usize) -> bool {
         let changed =
@@ -99,6 +105,7 @@ impl History {
         changed
     }
 }
+#[cfg(feature = "words")]
 unsafe fn classic(j: &Job, g: &AtomicUsize, history: &mut History) -> Option<()> {
     let h = gui(j.tid).hwndFocus;
     let mut pid = 0;
@@ -146,6 +153,7 @@ unsafe fn classic(j: &Job, g: &AtomicUsize, history: &mut History) -> Option<()>
     }
     Some(())
 }
+#[cfg(feature = "words")]
 unsafe fn search(
     j: &Job,
     g: &AtomicUsize,
@@ -196,6 +204,7 @@ unsafe fn search(
     }
     Ok(())
 }
+#[cfg(feature = "flags")]
 unsafe fn caret(range: &IUIAutomationTextRange) -> Option<POINT> {
     let arr = range.GetBoundingRectangles().ok()?;
     if arr.is_null() {
@@ -220,6 +229,7 @@ unsafe fn caret(range: &IUIAutomationTextRange) -> Option<POINT> {
     let _ = SafeArrayDestroy(arr);
     result
 }
+#[cfg(feature = "flags")]
 unsafe fn field(a: &IUIAutomationElement) -> Option<Field> {
     let ty = a.CurrentControlType().ok()?;
     if (ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
@@ -260,15 +270,22 @@ unsafe fn field(a: &IUIAutomationElement) -> Option<Field> {
 unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<AtomicUsize>) {
     let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
     let mut api: Option<IUIAutomation> = None;
+    #[cfg(feature = "words")]
     let mut history = History::default();
+    #[cfg(feature = "words")]
     let mut last = 0;
     while let Ok(j) = rx.recv() {
+        #[cfg(feature = "words")]
         if last != j.generation {
             history = History::default();
             last = j.generation;
         }
+        #[cfg(feature = "flags")]
         let mut focus = None;
+        #[cfg(not(feature = "flags"))]
+        let focus = None;
         if j.active(&gen) {
+            #[cfg(feature = "words")]
             if j.replace && !j.search {
                 classic(&j, &gen, &mut history);
             }
@@ -281,9 +298,11 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                         if a.CurrentProcessId().ok() == Some(j.pid as i32)
                             && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
                         {
+                            #[cfg(feature = "words")]
                             if j.replace && j.search {
                                 let _ = search(&j, &gen, &mut history, ui, &a);
                             }
+                            #[cfg(feature = "flags")]
                             if j.mode != 0 {
                                 focus = field(&a);
                             }
@@ -328,11 +347,13 @@ impl Input {
         self.allowed = false;
         self.changed = false;
     }
+    #[cfg(feature = "words")]
     pub fn select(&mut self, s: &Settings, path: &str) {
         self.reset();
         self.allowed = s.replace && listed(&s.apps, path);
         self.search = path == search_path().to_lowercase();
     }
+    #[cfg(feature = "words")]
     pub fn dirty(&mut self) {
         self.changed = true;
     }
@@ -346,7 +367,7 @@ impl Input {
     ) -> Option<POINT> {
         let generation = self.gen.load(Ordering::Acquire);
         let mut native = None;
-        if s.mode == 1 || s.mode == 2 {
+        if cfg!(feature = "flags") && (s.mode == 1 || s.mode == 2) {
             let info = gui(tid);
             let h = info.hwndCaret;
             if !h.is_null()
@@ -365,7 +386,11 @@ impl Input {
                 });
             }
         }
-        let mode = if native.is_none() { s.mode } else { 0 };
+        let mode = if cfg!(feature = "flags") && native.is_none() {
+            s.mode
+        } else {
+            0
+        };
         if !self.allowed && mode == 0 {
             return native;
         }
@@ -406,12 +431,14 @@ impl Input {
             self.busy = tx
                 .try_send(Job {
                     win: win as usize,
+                    #[cfg(feature = "words")]
                     tid,
                     pid,
                     generation,
                     mode,
                     replace: self.allowed,
                     search: self.search,
+                    #[cfg(feature = "words")]
                     map: s.lookup.clone(),
                 })
                 .is_ok();

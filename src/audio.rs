@@ -136,7 +136,13 @@ impl Player {
             PlaySoundW(
                 bytes.as_ptr().cast(),
                 null_mut(),
-                SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+                SND_MEMORY
+                    | (if cfg!(feature = "gui") || !refresh {
+                        SND_ASYNC
+                    } else {
+                        SND_SYNC
+                    })
+                    | SND_NODEFAULT,
             )
         } == 0
         {

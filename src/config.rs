@@ -1,15 +1,17 @@
+#[cfg(feature = "words")]
 use serde_json::{Map, Value};
+#[cfg(feature = "words")]
+use std::{collections::HashMap, sync::Arc};
 use std::{
-    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 pub const RESPONSE: &str = r"Control Panel\Accessibility\Keyboard Response";
 pub const DELAY: &str = "DelayBeforeAcceptance";
 pub const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const TOGGLE: &str = r"Keyboard Layout\Toggle";
+#[cfg(feature = "words")]
 pub fn search_path() -> String {
     system()
         .join(r"SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe")
@@ -86,7 +88,9 @@ pub struct Settings {
     pub apps: Vec<String>,
     pub game: bool,
     pub games: Vec<String>,
+    #[cfg(feature = "words")]
     pub words: Arc<Map<String, Value>>,
+    #[cfg(feature = "words")]
     pub lookup: Arc<HashMap<String, String>>,
     extra: Vec<String>,
 }
@@ -104,7 +108,9 @@ impl Default for Settings {
             apps: vec![],
             game: false,
             games: vec![],
+            #[cfg(feature = "words")]
             words: Default::default(),
+            #[cfg(feature = "words")]
             lookup: Default::default(),
             extra: vec![],
         }
@@ -130,10 +136,20 @@ fn write(path: &Path, data: String) -> io::Result<()> {
 impl Settings {
     pub fn load(dir: &Path) -> io::Result<Self> {
         let mut s = Self::default();
+        #[cfg(feature = "words")]
         let mut legacy = None;
+        #[cfg(not(feature = "words"))]
+        let mut preserve = false;
         let ini = dir.join("LayoutFlag.ini");
         if ini.try_exists()? {
             for line in text(&ini)?.lines() {
+                #[cfg(not(feature = "words"))]
+                if preserve || line == "[Words]" {
+                    preserve = true;
+                    s.extra.push(line.into());
+                    continue;
+                }
+                #[cfg(feature = "words")]
                 if line == "[Words]" {
                     legacy = Some(Map::new());
                     continue;
@@ -141,6 +157,7 @@ impl Settings {
                 let Some((k, v)) = line.split_once('=') else {
                     continue;
                 };
+                #[cfg(feature = "words")]
                 if let Some(ref mut m) = legacy {
                     m.insert(k.trim().to_owned(), Value::String(v.trim().to_owned()));
                     continue;
@@ -162,22 +179,29 @@ impl Settings {
                 }
             }
         }
-        let file = dir.join("Words.json");
-        let new = !file.try_exists()?;
-        let words = if !new {
-            serde_json::from_str(&text(&file)?).map_err(|e| error(format!("Words.json: {e}")))?
-        } else {
-            legacy.unwrap_or_else(|| serde_json::from_str(include_str!("../default.json")).unwrap())
-        };
-        s.set_words(words)?;
-        if new {
-            s.save_words(dir)?;
+        #[cfg(feature = "words")]
+        {
+            let file = dir.join("Words.json");
+            let new = !file.try_exists()?;
+            let words = if !new {
+                serde_json::from_str(&text(&file)?)
+                    .map_err(|e| error(format!("Words.json: {e}")))?
+            } else {
+                legacy.unwrap_or_else(|| {
+                    serde_json::from_str(include_str!("../default.json")).unwrap()
+                })
+            };
+            s.set_words(words)?;
+            if new {
+                s.save_words(dir)?;
+            }
         }
         if !ini.try_exists()? {
             s.save(dir)?;
         }
         Ok(s)
     }
+    #[cfg(feature = "words")]
     pub fn set_words(&mut self, words: Map<String, Value>) -> io::Result<()> {
         let mut lookup = HashMap::with_capacity(words.len());
         for (k, v) in &words {
@@ -199,6 +223,7 @@ impl Settings {
         self.words = Arc::new(words);
         Ok(())
     }
+    #[cfg(feature = "words")]
     pub fn save_words(&self, dir: &Path) -> io::Result<()> {
         write(
             &dir.join("Words.json"),
@@ -210,9 +235,11 @@ impl Settings {
         write(&dir.join("LayoutFlag.ini"),format!("Mode={}\r\nGame={}\r\nGames={}\r\nVolume={}\r\nFlip={}\r\nTone={}\r\nSound={}\r\nEnabled={}\r\nReplace={}\r\nGap={}\r\nApps={}\r\n{}",self.mode,b(self.game),self.games.join("|"),self.volume,b(self.flip),self.tone,b(self.sound),b(self.enabled),b(self.replace),self.gap,self.apps.join("|"),self.extra.join("\r\n")))
     }
 }
+#[cfg(feature = "words")]
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
+#[cfg(feature = "words")]
 pub fn replacement<'a>(
     prefix: &'a str,
     map: &HashMap<String, String>,
@@ -226,7 +253,7 @@ pub fn replacement<'a>(
     let value = map.get(&key.to_lowercase())?;
     Some((before, format!("{value}{}", &prefix[trimmed.len()..])))
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "words"))]
 mod tests {
     use super::*;
     #[test]

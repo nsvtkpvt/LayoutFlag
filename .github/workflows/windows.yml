@@ -30,8 +30,8 @@ jobs:
         with:
           name: windows-x64
           path: |
-            LayoutFlag-v*-Win11-x64.zip
-            LayoutFlag-v*-Win11-x64.zip.sha256
+            LayoutFlag-*-Win11-x64.zip
+            LayoutFlag-*-Win11-x64.zip.sha256
           if-no-files-found: error
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'

@@ -20,7 +20,21 @@ fn main() {
     let manifest = include_str!("app.manifest").replace("@NUMERIC@", &numeric);
     std::fs::write(out.join("app.manifest"), manifest).unwrap();
     std::fs::copy("LayoutFlag.ico", out.join("LayoutFlag.ico")).unwrap();
-    let rc = include_str!("app.rc")
+    let edition = match (
+        cfg!(feature = "gui"),
+        cfg!(feature = "flags"),
+        cfg!(feature = "words"),
+    ) {
+        (true, _, _) => "LayoutFlag",
+        (false, true, true) => "LayoutFlag-Full",
+        (false, true, false) => "LayoutFlag-Flags",
+        (false, false, true) => "LayoutFlag-Words",
+        _ => panic!("Select flags or words"),
+    };
+    println!("cargo:rustc-env=EDITION={edition}");
+    let mut rc = include_str!("app.rc")
+        .replace("LayoutFlag.exe", &format!("{edition}.exe"))
+        .replace("LayoutFlag v", &format!("{edition} v"))
         .replace("@VERSION@", display)
         .replace("@NUMERIC@", &numeric.replace('.', ","))
         .replace(
@@ -30,6 +44,9 @@ fn main() {
                 out.to_string_lossy().replace('\\', "/")
             ),
         );
+    if !cfg!(feature = "gui") {
+        rc.truncate(rc.find("100 DIALOGEX").unwrap());
+    }
     let path = out.join("versioned.rc");
     std::fs::write(&path, rc).unwrap();
     embed_resource::compile(path, embed_resource::NONE)
