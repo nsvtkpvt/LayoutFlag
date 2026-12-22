@@ -43,6 +43,55 @@ impl Drop for Copy {
     }
 }
 #[test]
+fn sound_compatibility() {
+    let d = Copy::new("legacy-sound");
+    for (extra, auto, tone) in [
+        ("", 27, ""),
+        ("AutoVolume=0\nAutoTone=second.wav", 0, "second.wav"),
+    ] {
+        fs::write(
+            d.0.join("LayoutFlag.ini"),
+            format!("Volume=27\nTone=first.wav\n{extra}"),
+        )
+        .unwrap();
+        d.run(&["enable", "off"], "", true);
+        let out = d.ini();
+        for expected in [
+            "Volume=27".into(),
+            "Tone=first.wav".into(),
+            format!("AutoVolume={auto}"),
+            format!("AutoTone={tone}"),
+        ] {
+            assert!(out.lines().any(|line| line == expected));
+        }
+        assert!(!d.0.join("Words.json").exists());
+    }
+}
+#[cfg(feature = "words")]
+#[test]
+fn dictionary_presence() {
+    for (ini, json) in [(false, false), (false, true), (true, false), (true, true)] {
+        let d = Copy::new("presence");
+        let file = d.0.join("Words.json");
+        let custom = r#"{"test":"unique"}"#;
+        if ini {
+            fs::write(d.0.join("LayoutFlag.ini"), "").unwrap();
+        }
+        if json {
+            fs::write(&file, custom).unwrap();
+        }
+        d.run(&["enable", "off"], "", true);
+        assert_eq!(file.exists(), json || !ini);
+        if json {
+            assert_eq!(fs::read_to_string(&file).unwrap(), custom);
+            for answer in ["", "\n", "нет\n"] {
+                d.run(&["delete", "test"], answer, false);
+                assert_eq!(fs::read_to_string(&file).unwrap(), custom);
+            }
+        }
+    }
+}
+#[test]
 fn ini() {
     let d = Copy::new("ini");
     let ini = d.0.join("LayoutFlag.ini");

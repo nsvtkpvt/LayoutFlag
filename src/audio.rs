@@ -60,6 +60,13 @@ fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
                 width = bits as usize / 8;
             }
             b"data" if width != 0 && size >= width => {
+                if width == 2 {
+                    for sample in wav[start..end].as_chunks_mut::<2>().0 {
+                        let value = i16::from_le_bytes(*sample) as i32;
+                        *sample = ((value * i32::from(volume) / 100) as i16).to_le_bytes();
+                    }
+                    return Some(());
+                }
                 for sample in wav[start..end].chunks_exact_mut(width) {
                     if width == 1 {
                         sample[0] = (128 + (sample[0] as i32 - 128) * volume as i32 / 100) as u8;
@@ -167,6 +174,41 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
     }
+}
+#[test]
+fn scale_pcm16() {
+    let mut wav = soft(false);
+    for volume in [0, 1, 45, 99, 100] {
+        for sample in [i16::MIN, -32767, -101, -1, 0, 1, 101, i16::MAX] {
+            wav[44..46].copy_from_slice(&sample.to_le_bytes());
+            scale(&mut wav, volume).unwrap();
+            assert_eq!(
+                i16::from_le_bytes([wav[44], wav[45]]) as i64,
+                i64::from(sample) * i64::from(volume) / 100
+            );
+        }
+    }
+}
+#[test]
+#[ignore = "manual profile comparison"]
+fn profile_media_wav() {
+    let mut source = soft(false);
+    source.resize(8 * 1024 * 1024 + 44, 73);
+    source[4..8].copy_from_slice(&(8 * 1024 * 1024 + 36u32).to_le_bytes());
+    source[40..44].copy_from_slice(&(8 * 1024 * 1024u32).to_le_bytes());
+    let mut data = source.clone();
+    let mut times = Vec::new();
+    for i in 0..=200 {
+        data.copy_from_slice(&source);
+        let start = std::time::Instant::now();
+        scale(&mut data, std::hint::black_box(45)).unwrap();
+        std::hint::black_box(&data);
+        if i > 0 {
+            times.push(start.elapsed().as_micros())
+        }
+    }
+    times.sort_unstable();
+    println!("WAV us median={} p95={}", times[99], times[189]);
 }
 #[test]
 fn audio() {

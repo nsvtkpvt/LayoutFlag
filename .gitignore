@@ -5,6 +5,7 @@
 /*.zip.sha256
 *.ini
 Words.json
+.LayoutFlag.lock
 *.exe
 *.pdb
 /Flags/

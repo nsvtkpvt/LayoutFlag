@@ -333,6 +333,30 @@ fn hidden_opacity() {
     }
 }
 #[test]
+#[ignore = "manual profile comparison"]
+fn profile_media_png() {
+    let path = std::path::PathBuf::from(format!("target/sample-{}.png", std::process::id()));
+    let mut encoder = png::Encoder::new(File::create_new(&path).unwrap(), 1536, 1024);
+    encoder.set_color(png::ColorType::Rgba);
+    let data: Vec<u8> = (0..1536 * 1024 * 4).map(|i| (i % 251) as u8).collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&data)
+        .unwrap();
+    let mut times = Vec::new();
+    for i in 0..=200 {
+        let start = std::time::Instant::now();
+        std::hint::black_box(png(&path).unwrap());
+        if i > 0 {
+            times.push(start.elapsed().as_micros());
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+    times.sort_unstable();
+    println!("PNG us median={} p95={}", times[99], times[189]);
+}
+#[test]
 fn edges() {
     let b = RECT {
         left: -1920,
