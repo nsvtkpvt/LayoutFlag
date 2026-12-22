@@ -67,12 +67,23 @@ pub fn write(path: &Path, expected: Option<u64>, data: String) -> io::Result<u64
         f.write_all(data.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        if read(path)?.as_deref().map(fingerprint) != expected {
-            return Err(io::Error::other(
-                "Файл изменён. Перечитайте данные перед сохранением",
-            ));
+        let replace = || {
+            if read(path)?.as_deref().map(fingerprint) != expected {
+                return Err(io::Error::other(
+                    "Файл изменён. Перечитайте данные перед сохранением",
+                ));
+            }
+            fs::rename(&tmp, path)
+        };
+        for attempt in 1..=5 {
+            match replace() {
+                Ok(()) => break,
+                Err(e) if attempt < 5 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => return Err(e),
+            }
         }
-        fs::rename(&tmp, path)?;
         Ok(fingerprint(&data))
     })();
     if result.is_err() {

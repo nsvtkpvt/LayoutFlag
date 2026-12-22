@@ -227,9 +227,13 @@ pub fn main() -> io::Result<()> {
                     query(h, QUERY_ERR)?
                 );
             }
-            #[cfg(feature = "words")]
-            if let Some(e) = Settings::load(dir)?.dictionary_error {
-                eprintln!("{e}");
+            match Settings::load(dir) {
+                Err(e) => eprintln!("LayoutFlag.ini: {e}"),
+                #[cfg(feature = "words")]
+                Ok(s) if s.dictionary_error.is_some() => {
+                    eprintln!("Words.json: {}", s.dictionary_error.unwrap_or_default())
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -239,6 +243,9 @@ pub fn main() -> io::Result<()> {
                 return Err(error("Автозапуск занят другой копией"));
             }
             return if boolean(v)? {
+                if let Some(other) = startup_conflict(NAME) {
+                    return Err(error(format!("Сначала отключите автозапуск {other}")));
+                }
                 reg_set(RUN, NAME, Some(&boot))
             } else if old.is_some() {
                 reg_set(RUN, NAME, None)

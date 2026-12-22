@@ -26,6 +26,23 @@ use windows_sys::Win32::{
     UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 
+fn startup_conflict(edition: &str) -> Option<&'static str> {
+    [
+        "LayoutFlag",
+        "LayoutFlag-Full",
+        "LayoutFlag-Flags",
+        "LayoutFlag-Words",
+    ]
+    .into_iter()
+    .find(|&other| {
+        other != edition
+            && !matches!(
+                (edition, other),
+                ("LayoutFlag-Flags", "LayoutFlag-Words") | ("LayoutFlag-Words", "LayoutFlag-Flags")
+            )
+            && reg_get(RUN, other).is_some()
+    })
+}
 const FOREGROUND: u32 = WM_APP + 1;
 #[cfg(feature = "gui")]
 const CONTROL: u32 = WM_APP + 2;
@@ -198,7 +215,7 @@ impl App {
             KillTimer(self.h, 1);
             if ms > 0 && SetTimer(self.h, 1, ms, None) == 0 {
                 self.interval = 0;
-                post(EXIT, 0, 0);
+                // The next foreground event calls select() and retries.
                 return;
             }
             self.interval = ms;
@@ -473,7 +490,12 @@ impl App {
                         self.flush();
                     }
                     #[cfg(feature = "gui")]
-                    PREVIEW => self.slider(msg.wParam as i32),
+                    PREVIEW => {
+                        self.slider(msg.wParam as i32);
+                        if msg.lParam == TB_ENDTRACK as isize {
+                            self.flush();
+                        }
+                    }
                     #[cfg(feature = "gui")]
                     ROW => self.load_row(),
                     #[cfg(feature = "gui")]
@@ -622,7 +644,21 @@ unsafe fn run_instance(dir: PathBuf, s: Settings, class: &[u16]) -> io::Result<(
         return Err(io::Error::last_os_error());
     }
     OWNER.store(h, Ordering::Release);
-    let mut app = App {
+    let mut app = make_app(dir, s, h);
+    #[cfg(feature = "flags")]
+    {
+        if app.flags.popup.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        app.flags.opacity(app.s.opacity);
+    }
+    let result = app.run();
+    drop(app);
+    DestroyWindow(h);
+    result
+}
+unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
+    App {
         #[cfg(feature = "flags")]
         observed: null_mut(),
         dir,
@@ -656,18 +692,7 @@ unsafe fn run_instance(dir: PathBuf, s: Settings, class: &[u16]) -> io::Result<(
         selected: None,
         #[cfg(feature = "gui")]
         dirty: false,
-    };
-    #[cfg(feature = "flags")]
-    {
-        if app.flags.popup.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        app.flags.opacity(app.s.opacity);
     }
-    let result = app.run();
-    drop(app);
-    DestroyWindow(h);
-    result
 }
 #[cfg(feature = "gui")]
 pub fn main() {

@@ -73,9 +73,11 @@ struct Job {
 }
 impl Job {
     unsafe fn active(&self, g: &AtomicUsize) -> bool {
-        self.queued.elapsed() < Duration::from_millis(500)
-            && g.load(Ordering::Acquire) == self.generation
-            && GetForegroundWindow() as usize == self.win
+        self.queued.elapsed() < Duration::from_millis(500) && self.same_target(g)
+    }
+    #[cfg_attr(not(feature = "words"), inline)]
+    unsafe fn same_target(&self, g: &AtomicUsize) -> bool {
+        g.load(Ordering::Acquire) == self.generation && GetForegroundWindow() as usize == self.win
     }
 }
 #[derive(Clone, Copy)]
@@ -330,16 +332,37 @@ unsafe fn search(
         history.replaced = true;
         history.len = Some(value.len());
         history.pos = value.len();
-        if j.active(g) && vp.CurrentValue()? == value && a.CurrentHasKeyboardFocus()?.as_bool() {
-            let range = a
-                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?
-                .DocumentRange()?;
+        if j.same_target(g) && vp.CurrentValue()? == value && a.CurrentHasKeyboardFocus()?.as_bool()
+        {
+            let pattern = a.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+            let range = pattern.DocumentRange()?;
+            let selection = pattern.GetSelection()?;
+            if selection.Length()? != 1 {
+                return Ok(());
+            }
+            let caret = selection.GetElement(0)?;
+            if caret.CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                &caret,
+                TextPatternRangeEndpoint_End,
+            )? != 0
+                || caret.CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &range,
+                    TextPatternRangeEndpoint_Start,
+                )? != 0
+            {
+                return Ok(());
+            }
             range.MoveEndpointByRange(
                 TextPatternRangeEndpoint_Start,
                 &range,
                 TextPatternRangeEndpoint_End,
             )?;
-            if j.active(g) && a.CurrentHasKeyboardFocus()?.as_bool() && vp.CurrentValue()? == value
+            if j.same_target(g)
+                && a.CurrentHasKeyboardFocus()?.as_bool()
+                && vp.CurrentValue()? == value
+                && j.same_target(g)
             {
                 range.Select()?;
             }

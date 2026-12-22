@@ -113,6 +113,7 @@ fn ini() {
     }
     assert!(!d.0.join("Words.json").exists());
     fs::write(&ini, "Mode=1\nmode=0").unwrap();
+    d.run(&["status"], "", true);
     d.run(&["game", "on"], "", false);
     assert_eq!(d.ini(), "Mode=1\nmode=0");
 }

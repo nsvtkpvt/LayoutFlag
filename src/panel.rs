@@ -6,7 +6,11 @@ unsafe extern "system" fn dialog(_: HWND, msg: u32, w: usize, l: isize) -> isize
     match msg {
         WM_INITDIALOG => return 1,
         WM_CLOSE => post(CONTROL, 2, 0),
-        WM_HSCROLL if l != 0 => post(PREVIEW, GetDlgCtrlID(l as HWND) as usize, 0),
+        WM_HSCROLL if l != 0 => post(
+            PREVIEW,
+            GetDlgCtrlID(l as HWND) as usize,
+            (w & 65535) as isize,
+        ),
         WM_COMMAND => {
             let id = w & 65535;
             let cmd = w >> 16;
@@ -140,6 +144,66 @@ unsafe fn page(h: HWND, index: i32) {
     }
 }
 #[test]
+fn hidden_reload() {
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        });
+        let dir = PathBuf::from(format!("target/panel-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let ini = dir.join("LayoutFlag.ini");
+        let words = dir.join("Words.json");
+        let mut app = make_app(dir.clone(), Settings::start(&dir).unwrap(), null_mut());
+        let h = CreateDialogParamW(
+            GetModuleHandleW(null()),
+            100usize as *const u16,
+            null_mut(),
+            Some(dialog),
+            0,
+        );
+        assert!(!h.is_null());
+        app.panel = h;
+        app.dirty = true;
+        fs::write(&ini, "Mode=1\nMode=2").unwrap();
+        assert!(app.read_panel(false).is_err());
+        assert!(app.dirty);
+        fs::write(
+            &ini,
+            "Replace=True\nOpacity=55\nAutoTone=@system\nAutoVolume=31",
+        )
+        .unwrap();
+        fs::remove_file(&words).unwrap();
+        app.read_panel(false).unwrap();
+        assert!(!app.dirty);
+        assert_eq!(send(h, 117, WM_USER, 0, 0), 55);
+        assert_eq!(send(h, 822, WM_USER, 0, 0), 31);
+        assert_eq!(send(h, 819, CB_GETCURSEL, 0, 0), 0);
+        assert_ne!(IsWindowEnabled(GetDlgItem(h, 412)), 0);
+        for data in [b"{".as_slice(), &[255]] {
+            fs::write(&words, data).unwrap();
+            app.read_panel(false).unwrap();
+            assert_ne!(IsWindowEnabled(GetDlgItem(h, 301)), 0);
+            assert_eq!(IsDlgButtonChecked(h, 301), BST_CHECKED);
+            assert_eq!(IsWindowEnabled(GetDlgItem(h, 412)), 0);
+            assert_eq!(IsWindowEnabled(GetDlgItem(h, 407)), 0);
+            assert!(app.read_panel(true).is_err());
+            assert_eq!(fs::read(&words).unwrap(), data);
+        }
+        fs::remove_file(&words).unwrap();
+        fs::write(&ini, "[Words]\nx=1\nx=2").unwrap();
+        app.read_panel(false).unwrap();
+        assert_eq!(IsWindowEnabled(GetDlgItem(h, 412)), 0);
+        fs::write(&ini, "Replace=False").unwrap();
+        assert!(app.read_panel(true).is_err());
+        app.read_panel(false).unwrap();
+        app.read_panel(true).unwrap();
+        assert!(words.exists());
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+#[test]
 fn hidden_controls() {
     const TBM_GETPOS: u32 = WM_USER;
     unsafe {
@@ -251,20 +315,38 @@ impl App {
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(GetDlgItem(h, 402), null(), 1);
         label(h, 401, &format!("Всего слов: {}", self.s.words.len()));
         let ready = self.s.dictionary_error.is_none();
+        let missing = !ready && self.s.can_init_words(&self.dir);
         if !ready {
-            label(h, 401, "Словарь недоступен");
+            label(
+                h,
+                401,
+                if missing {
+                    "Словарь не найден"
+                } else {
+                    "Ошибка словаря"
+                },
+            );
         }
-        for id in [301, 407, 408, 409, 412] {
+        label(
+            h,
+            301,
+            if ready {
+                "Автозамена в разрешённых программах"
+            } else {
+                "Автозамена (приостановлена: проверьте словарь)"
+            },
+        );
+        for id in [407, 408, 409, 412] {
             EnableWindow(
                 GetDlgItem(h, id),
                 i32::from(match id {
-                    412 => !ready,
+                    412 => missing,
                     408 | 409 => false,
                     _ => ready,
                 }),
             );
         }
-        CheckDlgButton(h, 301, u32::from(ready && self.s.replace));
+        CheckDlgButton(h, 301, u32::from(self.s.replace));
         self.selected = None;
         label(h, 405, "");
         label(h, 406, "");
@@ -328,6 +410,34 @@ impl App {
         }
         send(h, 10, LB_SETCURSEL, 0, 0);
         page(h, 0);
+        self.sync_controls();
+        let mut r = RECT::default();
+        GetClientRect(GetDlgItem(h, 402), &mut r);
+        let usable = (r.right - 35).max(160);
+        send(
+            h,
+            402,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            0,
+            (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
+        );
+        for (i, key) in ["№", "Исходное слово", "Замена"].iter().enumerate() {
+            let mut title = wide(key);
+            let col = LVCOLUMNW {
+                mask: LVCF_WIDTH | LVCF_TEXT,
+                cx: if i == 0 { usable / 7 } else { usable * 3 / 7 },
+                pszText: title.as_mut_ptr(),
+                ..Default::default()
+            };
+            send(h, 402, LVM_INSERTCOLUMNW, i, &col as *const _ as isize);
+        }
+        self.grid();
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+        Ok(())
+    }
+    unsafe fn sync_controls(&mut self) {
+        let h = self.panel;
         for (id, val) in [
             (101, self.s.flip),
             (808, self.s.sound),
@@ -358,29 +468,29 @@ impl App {
         list(h, 303, &self.s.apps);
         list(h, 503, &self.s.games);
         delay(h);
-        let mut r = RECT::default();
-        GetClientRect(GetDlgItem(h, 402), &mut r);
-        let usable = (r.right - 35).max(160);
-        send(
-            h,
-            402,
-            LVM_SETEXTENDEDLISTVIEWSTYLE,
-            0,
-            (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
-        );
-        for (i, key) in ["№", "Исходное слово", "Замена"].iter().enumerate() {
-            let mut title = wide(key);
-            let col = LVCOLUMNW {
-                mask: LVCF_WIDTH | LVCF_TEXT,
-                cx: if i == 0 { usable / 7 } else { usable * 3 / 7 },
-                pszText: title.as_mut_ptr(),
-                ..Default::default()
-            };
-            send(h, 402, LVM_INSERTCOLUMNW, i, &col as *const _ as isize);
+    }
+    unsafe fn read_panel(&mut self, create: bool) -> io::Result<()> {
+        let loaded = {
+            let _guard = crate::storage::lock(&self.dir)?;
+            if create {
+                self.s.check_snapshot(&self.dir)?;
+            }
+            let mut loaded = Settings::load(&self.dir)?;
+            if create {
+                loaded.init_words(&self.dir)?;
+            }
+            loaded
+        };
+        self.input.reset();
+        if !self.h.is_null() {
+            KillTimer(self.h, 2);
         }
+        self.dirty = false;
+        self.s = loaded;
+        self.player = Default::default();
+        self.flags.opacity(self.s.opacity);
+        self.sync_controls();
         self.grid();
-        ShowWindow(h, SW_SHOW);
-        SetForegroundWindow(h);
         Ok(())
     }
     pub unsafe fn slider(&mut self, id: i32) {
@@ -536,7 +646,13 @@ impl App {
                 return Ok(());
             }
             201..=204 => self.s.mode = (id - 201) as usize,
-            301 => self.s.replace = checked(),
+            301 => {
+                if checked() && self.s.dictionary_error.is_some() {
+                    CheckDlgButton(h, 301, u32::from(self.s.replace));
+                    return self.s.require_words();
+                }
+                self.s.replace = checked();
+            }
             501 => self.s.game = checked(),
             304..=306 | 504 | 505 => {
                 let (paths, lb) = if id >= 500 {
@@ -566,28 +682,26 @@ impl App {
                 {
                     return Ok(());
                 }
-                self.flush();
-                if self.dirty {
-                    return Err(error("Сначала сохраните настройки"));
+                if id==412 {
+                    self.flush();
+                    if self.dirty{return Ok(());}
+                }else if self.dirty && !confirm(h,"Отменить несохранённые изменения и перечитать настройки и словарь с диска?"){
+                    return Ok(());
                 }
-                self.input.reset();
-                {
-                    let _guard = crate::storage::lock(&self.dir)?;
-                    self.s.check_snapshot(&self.dir)?;
-                    let mut loaded = Settings::load(&self.dir)?;
-                    if id == 412 {
-                        loaded.init_words(&self.dir)?;
-                    }
-                    self.s = loaded;
-                }
-                self.grid();
+                self.read_panel(id == 412)?;
                 self.select(GetForegroundWindow());
+                self.tray(false);
+                self.tick();
                 return self.s.require_words();
             }
             601 => {
                 let value = boot();
                 let old = reg_get(RUN, "LayoutFlag");
                 let result = if checked() {
+                    if let Some(other) = startup_conflict("LayoutFlag") {
+                        CheckDlgButton(h, 601, 0);
+                        return Err(error(format!("Сначала отключите автозапуск {other}")));
+                    }
                     if old.is_some()
                         && old.as_ref() != Some(&value)
                         && !confirm(h, "Заменить существующую запись автозапуска LayoutFlag?")

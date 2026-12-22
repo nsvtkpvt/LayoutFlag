@@ -253,6 +253,7 @@ impl Settings {
                 match k {
                     "Opacity" => s.opacity = v.parse().unwrap_or(100).clamp(15, 100),
                     "AutoVolume" => s.auto_volume = v.parse().unwrap_or(45).min(100),
+                    "AutoTone" if v.eq_ignore_ascii_case("@system") => s.auto_tone.clear(),
                     "AutoTone" => s.auto_tone = v.into(),
                     "Mode" => s.mode = v.parse().unwrap_or(0).min(3),
                     "Enabled" => s.enabled = yes,
@@ -320,8 +321,14 @@ impl Settings {
         }
     }
     #[cfg(feature = "words")]
+    pub fn can_init_words(&self, dir: &Path) -> bool {
+        self.words_rev.is_none()
+            && !self.extra.iter().any(|l| l.trim() == "[Words]")
+            && matches!(std::fs::symlink_metadata(dir.join("Words.json")),Err(e) if e.kind()==io::ErrorKind::NotFound)
+    }
+    #[cfg(feature = "words")]
     pub fn init_words(&mut self, dir: &Path) -> io::Result<()> {
-        if self.words_rev.is_some() || self.extra.iter().any(|l| l.trim() == "[Words]") {
+        if !self.can_init_words(dir) {
             return Err(error("Словарь уже существует"));
         }
         self.set_words(parse_words(include_str!("../default.json"))?)?;
@@ -362,7 +369,7 @@ impl Settings {
     }
     pub fn save(&mut self, dir: &Path) -> io::Result<()> {
         let b = |x: bool| if x { "True" } else { "False" };
-        let data = format!(
+        let mut data = format!(
             concat!(
                 "Mode={}\r\nGame={}\r\nGames={}\r\nVolume={}\r\nFlip={}\r\n",
                 "Tone={}\r\nSound={}\r\nEnabled={}\r\nReplace={}\r\nGap={}\r\nApps={}\r\n",
@@ -384,6 +391,9 @@ impl Settings {
             self.auto_tone,
             self.extra.join("\r\n")
         );
+        if !self.extra.is_empty() {
+            data.push_str("\r\n");
+        }
         self.ini_rev = Some(write(&dir.join("LayoutFlag.ini"), self.ini_rev, data)?);
         Ok(())
     }
