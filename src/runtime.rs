@@ -191,6 +191,59 @@ fn paused_save_retry() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+// The foreground thread may have its own layout. Keep the sound baseline
+// separate from the icon so changing focus never requires redrawing it.
+#[cfg(feature = "flags")]
+#[derive(Default)]
+struct LayoutSound {
+    language: Option<u16>,
+    focused_at: Option<Instant>,
+}
+#[cfg(feature = "flags")]
+impl LayoutSound {
+    fn focus(&mut self, now: Instant) {
+        self.language = None;
+        self.focused_at = Some(now);
+    }
+    fn changed(&mut self, id: usize, now: Instant) -> bool {
+        if id == 0 {
+            self.language = None;
+            return false;
+        }
+        let language = id as u16;
+        let previous = self.language.replace(language);
+        // Windows can restore a window's input language just after activation.
+        previous.is_some_and(|old| old != language)
+            && self
+                .focused_at
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(100))
+    }
+}
+#[cfg(all(test, feature = "flags"))]
+#[test]
+fn sound_follows_language_in_one_window() {
+    let mut sound = LayoutSound::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let (en, ru) = (0x04090409, 0x04190419);
+    sound.focus(at(0));
+    assert!(!sound.changed(en, at(0)));
+    assert!(sound.changed(ru, at(400)));
+    assert!(!sound.changed(ru, at(430)));
+    sound.focus(at(500)); // Desktop on another monitor, different layout
+    assert!(!sound.changed(en, at(500)));
+    sound.focus(at(600)); // Return, then Windows restores the input language
+    assert!(!sound.changed(en, at(600)));
+    assert!(!sound.changed(ru, at(665)));
+    assert!(!sound.changed(ru, at(750)));
+    assert!(!sound.changed(0x00010419, at(800)));
+    assert!(sound.changed(en, at(900)));
+    assert!(!sound.changed(0, at(1000)));
+    assert!(!sound.changed(ru, at(1200)));
+    sound.focus(at(1300));
+    assert!(!sound.changed(en, at(1600)));
+    assert!(sound.changed(ru, at(1650)));
+}
 struct App {
     dir: PathBuf,
     s: Settings,
@@ -210,6 +263,8 @@ struct App {
     paused: bool,
     #[cfg(feature = "flags")]
     layout: usize,
+    #[cfg(feature = "flags")]
+    layout_sound: LayoutSound,
     #[cfg(feature = "flags")]
     lang: String,
     #[cfg(feature = "flags")]
@@ -279,6 +334,8 @@ impl App {
         }
     }
     unsafe fn select(&mut self, win: HWND) {
+        #[cfg(feature = "flags")]
+        self.layout_sound.focus(Instant::now());
         self.win = win;
         self.pid = 0;
         self.tid = GetWindowThreadProcessId(win, &mut self.pid);
@@ -370,10 +427,15 @@ impl App {
             return;
         }
         let id = GetKeyboardLayout(self.tid) as usize;
+        if (id == 0 || id != self.layout || self.layout_sound.language.is_none())
+            && self.layout_sound.changed(id, Instant::now())
+            && self.s.enabled
+            && self.s.sound
+            && GetForegroundWindow() == win
+        {
+            let _ = self.player.play(&self.dir, &self.s, false);
+        }
         if id != 0 && id != self.layout {
-            if self.layout != 0 && self.s.enabled && self.s.sound {
-                let _ = self.player.play(&self.dir, &self.s, false);
-            }
             self.layout = id;
             self.lang = flag::language(id as u16);
             self.tray(false);
@@ -736,6 +798,8 @@ unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
         paused: false,
         #[cfg(feature = "flags")]
         layout: 0,
+        #[cfg(feature = "flags")]
+        layout_sound: LayoutSound::default(),
         #[cfg(feature = "flags")]
         lang: "xx".into(),
         #[cfg(feature = "flags")]
