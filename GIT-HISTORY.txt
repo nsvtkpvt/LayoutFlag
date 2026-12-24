@@ -386,3 +386,26 @@ v1.2.12: сохранять аудиосессию и открывать мик�
  src/audio.rs   | 34 ++++++++++++++++++++++++++++++++++
  src/runtime.rs | 27 +++++++++++++++++++++++++++
  7 files changed, 71 insertions(+), 2 deletions(-)
+commit 1ab8313070c5916b4896978ec0a2b4dee4b27df2
+2026-12-24T23:17:30+03:00
+Обновить журнал Git для v1.2.12
+
+
+ GIT-HISTORY.txt | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+commit b8f271a919ddccfd60f1c7e230d3208072c60d90
+2026-12-24T23:24:40+03:00
+v1.2.13: регулировать скорость голосов в памяти и добавить прослушивание
+
+
+ CHANGELOG.md        |   4 ++++
+ CONSOLE.txt         |   6 +++++
+ Cargo.lock          |   2 +-
+ Cargo.toml          |   2 +-
+ README.md           |   1 +
+ src/audio.rs        | 164 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++--------
+ src/cli.rs          |  10 ++++++--
+ src/config.rs       |  20 ++++++++++++++--
+ src/console_menu.rs |  11 ++++++++-
+ tests/portable.rs   |  20 +++++++++++++++-
+ 10 files changed, 223 insertions(+), 17 deletions(-)
