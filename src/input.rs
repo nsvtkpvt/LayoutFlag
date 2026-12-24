@@ -86,8 +86,38 @@ impl Job {
 struct Field {
     rect: RECT,
     at: Option<POINT>,
-    #[cfg(feature = "flags")]
     hold_until: Option<Instant>,
+}
+impl Field {
+    fn position(self, mode: usize, mouse: POINT, now: Instant) -> Option<POINT> {
+        let r = self.rect;
+        match mode {
+            1 => {
+                if let Some(at) = self.at.filter(|_| self.hold_until.is_none_or(|t| now < t)) {
+                    return Some(at);
+                }
+                // Anchor at the field edge. The renderer applies the configured gap.
+                checked_point(
+                    [
+                        r.left as f64,
+                        r.top as f64,
+                        r.right as f64 - r.left as f64,
+                        r.bottom as f64 - r.top as f64,
+                    ],
+                    r,
+                )
+            }
+            2 => Some(mouse),
+            3 if mouse.x >= r.left
+                && mouse.x < r.right
+                && mouse.y >= r.top
+                && mouse.y < r.bottom =>
+            {
+                Some(mouse)
+            }
+            _ => None,
+        }
+    }
 }
 struct Reply {
     generation: usize,
@@ -993,25 +1023,7 @@ impl Input {
         if r.time.elapsed() > Duration::from_millis(650) {
             return None;
         }
-        let f = r.field?;
-        match mode {
-            1 => {
-                #[cfg(feature = "flags")]
-                if f.hold_until.is_some_and(|t| Instant::now() >= t) {
-                    return Some(mouse);
-                }
-                Some(f.at.unwrap_or(mouse))
-            }
-            2 => Some(mouse),
-            3 if mouse.x >= f.rect.left
-                && mouse.x < f.rect.right
-                && mouse.y >= f.rect.top
-                && mouse.y < f.rect.bottom =>
-            {
-                Some(mouse)
-            }
-            _ => None,
-        }
+        r.field?.position(mode, mouse, Instant::now())
     }
 }
 
@@ -1029,6 +1041,55 @@ mod caret_tests {
             at: Some(POINT { x: -100, y: 20 }),
             hold_until: None,
         }
+    }
+    #[test]
+    fn chat_switch_and_mouse_motion_do_not_move_field_anchor() {
+        let now = Instant::now();
+        let mut f = sample();
+        f.at = None;
+        for mouse in [POINT { x: 100, y: 200 }, POINT { x: -150, y: 0 }] {
+            let p = f.position(1, mouse, now).unwrap();
+            assert_eq!((p.x, p.y), (-1900, -100));
+        }
+        f.rect = RECT {
+            left: 400,
+            top: 700,
+            right: 1100,
+            bottom: 743,
+        };
+        let p = f.position(1, POINT::default(), now).unwrap();
+        assert_eq!((p.x, p.y), (400, 721));
+    }
+    #[test]
+    fn caret_wins_until_hold_expires_then_field_wins() {
+        let now = Instant::now();
+        let mut f = sample();
+        let x = |f: Field| f.position(1, POINT::default(), now).unwrap().x;
+        assert_eq!(x(f), -100);
+        f.hold_until = Some(now + Duration::from_millis(1));
+        assert_eq!(x(f), -100);
+        f.hold_until = Some(now);
+        assert_eq!(x(f), -1900);
+    }
+    #[test]
+    fn invalid_field_hides_and_mouse_modes_still_follow_pointer() {
+        let mut f = sample();
+        f.at = None;
+        let now = Instant::now();
+        let inside = POINT { x: -200, y: 15 };
+        assert_eq!(f.position(2, POINT::default(), now).unwrap().x, 0);
+        assert_eq!(f.position(3, inside, now).unwrap().x, inside.x);
+        assert!(f.position(3, POINT::default(), now).is_none());
+        assert!(f.position(0, inside, now).is_none());
+        f.rect.right = f.rect.left;
+        assert!(f.position(1, inside, now).is_none());
+        f.rect = RECT {
+            left: i32::MIN,
+            top: 0,
+            right: i32::MAX,
+            bottom: 42,
+        };
+        assert!(f.position(1, inside, now).is_none());
     }
     #[test]
     fn empty_line_and_scaled_negative_screen() {
