@@ -593,12 +593,23 @@ unsafe fn caret(range: &IUIAutomationTextRange, rect: RECT) -> Option<POINT> {
     result
 }
 #[cfg(feature = "flags")]
-unsafe fn readonly(range: &IUIAutomationTextRange) -> bool {
+unsafe fn range_readonly(range: &IUIAutomationTextRange) -> Option<bool> {
     range
         .GetAttributeValue(UIA_IsReadOnlyAttributeId)
         .ok()
         .and_then(|v| bool::try_from(&v).ok())
-        .unwrap_or(false)
+}
+#[cfg(feature = "flags")]
+fn extended_field(ty: UIA_CONTROLTYPE_ID) -> bool {
+    ty == UIA_ComboBoxControlTypeId || ty == UIA_GroupControlTypeId
+}
+#[cfg(feature = "flags")]
+fn allows_range(ty: UIA_CONTROLTYPE_ID, readonly: Option<bool>) -> bool {
+    if extended_field(ty) {
+        readonly == Some(false)
+    } else {
+        (ty == UIA_EditControlTypeId || ty == UIA_DocumentControlTypeId) && readonly != Some(true)
+    }
 }
 #[cfg(feature = "flags")]
 fn single_insertion(count: Option<i32>, distance: Option<i32>) -> bool {
@@ -607,7 +618,8 @@ fn single_insertion(count: Option<i32>, distance: Option<i32>) -> bool {
 #[cfg(feature = "flags")]
 unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> {
     let ty = a.CurrentControlType().ok()?;
-    if (ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
+    let extended = extended_field(ty);
+    if (!extended && ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
         || !a.CurrentIsEnabled().ok()?.as_bool()
         || a.CurrentIsPassword().ok()?.as_bool()
     {
@@ -616,6 +628,9 @@ unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> 
     let value = a
         .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
         .ok();
+    if ty == UIA_ComboBoxControlTypeId && value.is_none() {
+        return None;
+    }
     if let Some(v) = &value {
         if v.CurrentIsReadOnly().ok()?.as_bool() {
             return None;
@@ -643,10 +658,13 @@ unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> 
         let mut active = windows::core::BOOL::default();
         if let Ok(range) = tp.GetCaretRange(&mut active) {
             if active.as_bool() {
-                if readonly(&range) {
+                let ro = range_readonly(&range);
+                if ro == Some(true) {
                     return None;
                 }
-                f.at = caret(&range, rect);
+                if allows_range(ty, ro) {
+                    f.at = caret(&range, rect);
+                }
                 if f.at.is_some() {
                     return Some((f, false));
                 }
@@ -664,7 +682,7 @@ unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> 
     };
     if let Ok(sel) = tp.GetSelection() {
         if let Ok(range) = sel.GetElement(0) {
-            if readonly(&range) {
+            if !allows_range(ty, range_readonly(&range)) {
                 return None;
             }
             if mode == 1
@@ -682,9 +700,10 @@ unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> 
                 f.at = caret(&range, rect);
                 return Some((f, f.at.is_none()));
             }
+            return Some((f, false));
         }
     }
-    Some((f, false))
+    (!extended).then_some((f, false))
 }
 unsafe fn automation() -> windows::core::Result<IUIAutomation> {
     use windows::core::Interface;
@@ -1041,6 +1060,17 @@ mod caret_tests {
             at: Some(POINT { x: -100, y: 20 }),
             hold_until: None,
         }
+    }
+    #[test]
+    fn web_fields_require_confirmed_writable_text() {
+        for ty in [UIA_ComboBoxControlTypeId, UIA_GroupControlTypeId] {
+            assert!(allows_range(ty, Some(false)));
+            assert!(!allows_range(ty, None));
+            assert!(!allows_range(ty, Some(true)));
+        }
+        assert!(!allows_range(UIA_ButtonControlTypeId, Some(false)));
+        assert!(!allows_range(UIA_DocumentControlTypeId, Some(true)));
+        assert!(allows_range(UIA_EditControlTypeId, None));
     }
     #[test]
     fn chat_switch_and_mouse_motion_do_not_move_field_anchor() {
