@@ -265,3 +265,24 @@ commit 59899242f655f370e45b55a0bb82a70785b30526
 
  GIT-HISTORY.txt | 22 ++++++++++++++++++++++
  1 file changed, 22 insertions(+)
+commit e1cf6ffae477ef6c7c1d962d14b377f121c8d278
+2026-12-23T23:52:50+03:00 tag: v1.2.6
+Описать исправление звука и обновление до v1.2.6
+
+
+ CHANGELOG.md       |  2 +-
+ GIT-HISTORY.txt    |  7 +++++++
+ releases/v1.2.6.md | 11 +++++++++++
+ 3 files changed, 19 insertions(+), 1 deletion(-)
+commit ca2889851e226d120f659bb201906984bb55fb97
+2026-12-24T20:25:43+03:00
+Уточнить позицию каретки через TextPattern2 и сбрасывать её при смене поля
+
+
+ CHANGELOG.md   |   4 ++
+ Cargo.lock     |   2 +-
+ Cargo.toml     |   2 +-
+ README.md      |   1 +
+ src/input.rs   | 359 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----------------
+ src/runtime.rs |  25 +++++++++-
+ 6 files changed, 348 insertions(+), 45 deletions(-)
