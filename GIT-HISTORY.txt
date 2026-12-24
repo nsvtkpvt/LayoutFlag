@@ -307,3 +307,20 @@ commit 357a3e75052502d1ff0dd2534fbf418db97755b3
  src/console_menu.rs |   2 +-
  src/input.rs        | 101 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++--------------------
  8 files changed, 92 insertions(+), 25 deletions(-)
+commit 5822a9a17af5b5c6f07440ef17268a00bca4fa9e
+2026-12-24T20:39:03+03:00
+Обновить журнал локальной версии v1.2.8
+
+
+ GIT-HISTORY.txt | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+commit 24725f783bd97a1ee2b66d46bcb4cff74b17ba4c
+2026-12-24T21:34:08+03:00
+Распознавать редактируемые поля Group и ComboBox через UI Automation
+
+
+ CHANGELOG.md |  4 ++++
+ Cargo.lock   |  2 +-
+ Cargo.toml   |  2 +-
+ src/input.rs | 44 +++++++++++++++++++++++++++++++++++++-------
+ 4 files changed, 43 insertions(+), 9 deletions(-)
