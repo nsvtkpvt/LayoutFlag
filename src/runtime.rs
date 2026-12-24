@@ -582,7 +582,7 @@ impl App {
                         self.tick();
                     }
                     #[cfg(feature = "flags")]
-                    FIELD_CHANGED => self.input.field_changed(),
+                    FIELD_CHANGED => self.input.focus_event(Instant::now()),
                     #[cfg(feature = "words")]
                     TEXT_CHANGED => self.input.dirty(),
                     #[cfg(feature = "flags")]

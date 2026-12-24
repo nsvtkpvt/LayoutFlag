@@ -461,6 +461,26 @@ impl Drop for Flags {
 }
 #[test]
 #[ignore = "manual profile comparison"]
+fn profile_pulse_icon() {
+    let data = pixels("ru");
+    let mut times = Vec::with_capacity(3200);
+    for i in 0..3232 {
+        let start = Instant::now();
+        let image = unsafe { make_icon(&pulse_pixels(&data, (i % 16 + 1) as u8)) };
+        assert!(!image.icon.is_null());
+        drop(image);
+        if i >= 32 {
+            times.push(start.elapsed().as_nanos());
+        }
+    }
+    times.sort_unstable();
+    println!(
+        "pulse frame incl CreateIcon/DestroyIcon ns median={} p95={} max={}",
+        times[1599], times[3039], times[3199]
+    );
+}
+#[test]
+#[ignore = "manual profile comparison"]
 fn profile_media_png() {
     let path = std::path::PathBuf::from(format!("target/sample-{}.png", std::process::id()));
     let mut encoder = png::Encoder::new(File::create_new(&path).unwrap(), 1536, 1024);

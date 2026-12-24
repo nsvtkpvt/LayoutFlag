@@ -120,6 +120,10 @@ impl Field {
     }
 }
 struct Reply {
+    #[cfg(feature = "flags")]
+    transient: bool,
+    #[cfg(feature = "flags")]
+    linked: bool,
     generation: usize,
     field: Option<Field>,
     time: Instant,
@@ -624,7 +628,6 @@ unsafe fn field(
     let extended = extended_field(ty);
     if (!extended && ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
         || !a.CurrentIsEnabled().ok()?.as_bool()
-        || a.CurrentIsPassword().ok()?.as_bool()
     {
         return None;
     }
@@ -745,10 +748,28 @@ fn bridge_gap(field: &mut Field, old: Field, sampled: Instant, now: Instant, sam
 }
 #[cfg(feature = "flags")]
 fn suggestion_candidate(ty: UIA_CONTROLTYPE_ID, generation: usize, saved: usize) -> bool {
-    generation == saved && ty == UIA_ListItemControlTypeId
+    generation == saved
+        && [
+            UIA_ListItemControlTypeId,
+            UIA_ListControlTypeId,
+            UIA_TreeItemControlTypeId,
+            UIA_DataItemControlTypeId,
+            UIA_MenuItemControlTypeId,
+        ]
+        .contains(&ty)
 }
-// Chrome reports keyboard focus on the active suggestion even on hover.
-// Follow only the specific list controlled by the last editable combo box.
+#[cfg(feature = "flags")]
+struct SuggestionOwner {
+    generation: usize,
+    element: IUIAutomationElement,
+    verified: Instant,
+}
+#[cfg(feature = "flags")]
+fn candidate_alive(saved: usize, current: usize, age: Duration) -> bool {
+    saved == current && age < Duration::from_millis(750)
+}
+// Some providers transfer focus to a different suggestion during every query.
+// An owner reference is only a candidate, never sufficient to display a flag.
 #[cfg(feature = "flags")]
 unsafe fn suggestion_field(
     ui: &IUIAutomation,
@@ -756,33 +777,76 @@ unsafe fn suggestion_field(
     combo: &IUIAutomationElement,
     j: &Job,
 ) -> Option<Field> {
-    let list = ui.RawViewWalker().ok()?.GetParentElement(item).ok()?;
-    if list.CurrentControlType().ok()? != UIA_ListControlTypeId
-        || list.CurrentProcessId().ok()? != j.pid as i32
-        || combo.CurrentProcessId().ok()? != j.pid as i32
+    if combo.CurrentProcessId().ok()? != j.pid as i32
         || combo.CurrentIsOffscreen().ok()?.as_bool()
-        || combo
-            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-            .ok()?
-            .CurrentExpandCollapseState()
-            .ok()?
-            != ExpandCollapseState_Expanded
+        || combo.CurrentIsPassword().ok()?.as_bool()
     {
         return None;
     }
-    let targets = combo.CurrentControllerFor().ok()?;
-    for i in 0..targets.Length().ok()?.min(6) {
-        if ui
-            .CompareElements(&list, &targets.GetElement(i).ok()?)
-            .ok()?
-            .as_bool()
+    let ty = combo.CurrentControlType().ok()?;
+    if !extended_field(ty) && ty != UIA_EditControlTypeId {
+        return None;
+    }
+    let expanded = combo
+        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        .ok();
+    if let Some(p) = &expanded {
+        if p.CurrentExpandCollapseState().ok()? != ExpandCollapseState_Expanded {
+            return None;
+        }
+    }
+    let targets = combo.CurrentControllerFor().ok();
+    let count = targets
+        .as_ref()
+        .and_then(|v| v.Length().ok())
+        .unwrap_or(0)
+        .clamp(0, 6);
+    let walker = ui.RawViewWalker().ok()?;
+    let mut node = item.clone();
+    for depth in 0..=5 {
+        if j.queued.elapsed() >= Duration::from_millis(500)
+            || node.CurrentProcessId().ok()? != j.pid as i32
         {
-            let ty = combo.CurrentControlType().ok()?;
-            if ty != UIA_ComboBoxControlTypeId {
-                return None;
-            }
+            return None;
+        }
+        let kind = node.CurrentControlType().ok()?;
+        if kind == UIA_WindowControlTypeId || kind == UIA_DocumentControlTypeId {
+            break;
+        }
+        if depth > 0
+            && kind == ty
+            && ty == UIA_ComboBoxControlTypeId
+            && expanded.is_some()
+            && ui.CompareElements(&node, combo).ok()?.as_bool()
+        {
             return field(combo, j.mode, ty).map(|(f, _)| f);
         }
+        if let Some(controls) = &targets {
+            if [
+                UIA_ListControlTypeId,
+                UIA_TreeControlTypeId,
+                UIA_DataGridControlTypeId,
+                UIA_MenuControlTypeId,
+                UIA_TableControlTypeId,
+            ]
+            .contains(&kind)
+            {
+                for i in 0..count {
+                    if ui
+                        .CompareElements(&node, &controls.GetElement(i).ok()?)
+                        .ok()?
+                        .as_bool()
+                        && !node.CurrentIsOffscreen().ok()?.as_bool()
+                    {
+                        return field(combo, j.mode, ty).map(|(f, _)| f);
+                    }
+                }
+            }
+        }
+        if depth == 5 {
+            break;
+        }
+        node = walker.GetParentElement(&node).ok()?;
     }
     None
 }
@@ -805,10 +869,20 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
     #[cfg(feature = "flags")]
     let mut previous: Option<(usize, usize, IUIAutomationElement, Field, Instant)> = None;
     #[cfg(feature = "flags")]
-    let mut combo: Option<(usize, IUIAutomationElement)> = None;
+    let mut combo: Option<SuggestionOwner> = None;
     while let Ok(j) = rx.recv() {
         #[cfg(feature = "flags")]
-        let last_combo = combo.take();
+        let mut linked = false;
+        #[cfg(feature = "flags")]
+        let mut transient = j.mode != 0;
+        #[cfg(feature = "flags")]
+        if j.mode == 0
+            || combo
+                .as_ref()
+                .is_some_and(|o| !candidate_alive(o.generation, j.generation, o.verified.elapsed()))
+        {
+            combo = None;
+        }
         #[cfg(feature = "flags")]
         let prior = previous.take();
         #[cfg(feature = "words")]
@@ -832,8 +906,14 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                 }
                 if let Some(ui) = &api {
                     if let Ok(a) = ui.GetFocusedElement() {
+                        let process = a.CurrentProcessId().ok();
+                        #[cfg(feature = "flags")]
+                        if process.is_some_and(|p| p != j.pid as i32) {
+                            combo = None;
+                            transient = false;
+                        }
                         if j.active(&gen)
-                            && a.CurrentProcessId().ok() == Some(j.pid as i32)
+                            && process == Some(j.pid as i32)
                             && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
                         {
                             #[cfg(feature = "words")]
@@ -841,8 +921,12 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                                 let _ = search(&j, &gen, &mut history, ui, &a);
                             }
                             #[cfg(feature = "flags")]
-                            if j.mode != 0 {
+                            if j.mode != 0 && !a.CurrentIsPassword().is_ok_and(|v| !v.as_bool()) {
+                                transient = false;
+                                combo = None;
+                            } else if j.mode != 0 {
                                 let ty = a.CurrentControlType().ok();
+                                transient = ty.is_none();
                                 if let Some((mut f, missing_geometry)) =
                                     ty.and_then(|t| field(&a, j.mode, t))
                                 {
@@ -870,31 +954,44 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                                             }
                                         }
                                     }
+                                    let can_suggest = ty == Some(UIA_ComboBoxControlTypeId)
+                                        || ((ty == Some(UIA_EditControlTypeId)
+                                            || ty == Some(UIA_GroupControlTypeId))
+                                            && a.CurrentControllerFor()
+                                                .and_then(|v| v.Length())
+                                                .is_ok_and(|n| n > 0));
                                     if j.active(&gen)
                                         && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
                                     {
-                                        if ty == Some(UIA_ComboBoxControlTypeId) {
-                                            combo = Some((j.generation, a.clone()));
-                                        }
+                                        linked = can_suggest;
+                                        combo = ty
+                                            .filter(|&t| {
+                                                extended_field(t) || t == UIA_EditControlTypeId
+                                            })
+                                            .map(|_| SuggestionOwner {
+                                                generation: j.generation,
+                                                element: a.clone(),
+                                                verified: Instant::now(),
+                                            });
                                         if f.at.is_some() && f.hold_until.is_none() {
                                             previous =
                                                 Some((j.generation, j.field_epoch, a, f, j.queued));
                                         }
                                         focus = Some(f);
                                     }
-                                } else if let (Some(ty), Some((generation, owner))) =
-                                    (ty, last_combo)
-                                {
-                                    if suggestion_candidate(ty, j.generation, generation) {
-                                        if let Some(f) = suggestion_field(ui, &a, &owner, &j) {
-                                            if j.active(&gen)
-                                                && a.CurrentHasKeyboardFocus()
-                                                    .is_ok_and(|v| v.as_bool())
-                                            {
-                                                combo = Some((generation, owner));
+                                } else if let (Some(ty), Some(owner)) = (ty, combo.as_mut()) {
+                                    if suggestion_candidate(ty, j.generation, owner.generation) {
+                                        if let Some(f) =
+                                            suggestion_field(ui, &a, &owner.element, &j)
+                                        {
+                                            if j.active(&gen) {
+                                                owner.verified = Instant::now();
+                                                linked = true;
                                                 focus = Some(f);
                                             }
                                         }
+                                    } else {
+                                        combo = None;
                                     }
                                 }
                             }
@@ -905,6 +1002,10 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
         }
         if tx
             .send(Reply {
+                #[cfg(feature = "flags")]
+                transient,
+                #[cfg(feature = "flags")]
+                linked,
                 generation: j.generation,
                 field: focus,
                 time: Instant::now(),
@@ -929,6 +1030,8 @@ pub struct Input {
     field_epoch: usize,
     #[cfg(feature = "flags")]
     native_active: bool,
+    #[cfg(feature = "flags")]
+    grace: Option<Instant>,
     worker: Option<std::thread::JoinHandle<()>>,
     channel: Option<(mpsc::SyncSender<Job>, mpsc::Receiver<Reply>)>,
     busy: bool,
@@ -957,22 +1060,75 @@ impl Drop for Input {
 }
 impl Input {
     fn accept(&mut self, r: Reply, generation: usize) {
+        #[cfg(feature = "flags")]
+        if r.generation == generation && !r.transient && r.field.is_none() {
+            self.focus = None;
+            self.grace = None;
+            return;
+        }
+        #[cfg(feature = "flags")]
+        if r.generation == generation
+            && r.transient
+            && self.focus.as_ref().is_some_and(|v| v.linked)
+        {
+            self.grace
+                .get_or_insert(Instant::now() + Duration::from_millis(150));
+            self.last = None;
+            return;
+        }
+        #[cfg(feature = "flags")]
+        if r.linked
+            && self.grace.is_some_and(|end| Instant::now() < end)
+            && r.generation == generation
+            && r.time.elapsed() < Duration::from_millis(120)
+            && self.last.is_none()
+        {
+            // A newer row may already have focus. Recheck immediately, without
+            // blanking a verified owner while the new request is in flight.
+            self.grace = Some(r.time + Duration::from_millis(150));
+            self.focus = Some(r);
+            return;
+        }
         if r.generation == generation
             && self
                 .last
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
         {
+            #[cfg(feature = "flags")]
+            {
+                self.grace = None;
+            }
             self.focus = Some(r);
         }
     }
     #[cfg(feature = "flags")]
+    pub fn focus_event(&mut self, now: Instant) {
+        if self.focus.as_ref().is_some_and(|r| {
+            r.linked
+                && r.field.is_some()
+                && now.saturating_duration_since(r.time) < Duration::from_millis(650)
+        }) && !self.native_active
+        {
+            self.grace.get_or_insert(now + Duration::from_millis(150));
+            self.field_epoch = self.field_epoch.wrapping_add(1);
+            self.last = None;
+        } else {
+            self.field_changed();
+        }
+    }
+    #[cfg(feature = "flags")]
     pub fn field_changed(&mut self) {
+        self.grace = None;
         // Discard the outstanding UIA result without resetting word replacement history.
         self.field_epoch = self.field_epoch.wrapping_add(1);
         self.focus = None;
         self.last = None;
     }
     pub fn reset(&mut self) {
+        #[cfg(feature = "flags")]
+        {
+            self.grace = None;
+        }
         self.gen.fetch_add(1, Ordering::Release);
         self.focus = None;
         self.last = None;
@@ -1118,11 +1274,19 @@ impl Input {
         if native.is_some() || mode == 0 {
             return native;
         }
+        self.position(mode, mouse, Instant::now())
+    }
+    fn position(&mut self, mode: usize, mouse: POINT, now: Instant) -> Option<POINT> {
+        #[cfg(feature = "flags")]
+        if self.grace.is_some_and(|end| now >= end) {
+            self.focus = None;
+            self.grace = None;
+        }
         let r = self.focus.as_ref()?;
-        if r.time.elapsed() > Duration::from_millis(650) {
+        if now.saturating_duration_since(r.time) > Duration::from_millis(650) {
             return None;
         }
-        r.field?.position(mode, mouse, Instant::now())
+        r.field?.position(mode, mouse, now)
     }
 }
 
@@ -1255,8 +1419,130 @@ mod caret_tests {
         }
     }
     #[test]
+    fn owner_survives_short_gap_but_not_window_change() {
+        assert!(candidate_alive(1, 1, Duration::from_millis(510)));
+        assert!(!candidate_alive(1, 1, Duration::from_millis(750)));
+        assert!(!candidate_alive(1, 2, Duration::ZERO));
+        for ty in [
+            UIA_TreeItemControlTypeId,
+            UIA_MenuItemControlTypeId,
+            UIA_DataItemControlTypeId,
+            UIA_ListControlTypeId,
+        ] {
+            assert!(suggestion_candidate(ty, 1, 1));
+        }
+    }
+    #[test]
+    fn focus_gap_rechecks_without_reviving_a_closed_field() {
+        let mut i = Input::default();
+        let now = Instant::now();
+        let row = || Reply {
+            generation: 0,
+            field: Some(sample()),
+            time: Instant::now(),
+            linked: true,
+            transient: false,
+        };
+        i.focus = Some(row());
+        i.focus_event(now);
+        i.accept(
+            Reply {
+                transient: true,
+                linked: false,
+                field: None,
+                ..row()
+            },
+            0,
+        );
+        assert!(i.last.is_none());
+        assert!(i.position(1, POINT::default(), now).is_some());
+        i.accept(row(), 0);
+        assert!(i.focus.as_ref().unwrap().linked);
+        i.field_changed();
+        i.accept(row(), 0);
+        assert!(i.focus.is_none());
+    }
+    #[test]
+    fn hover_burst_keeps_verified_anchor_and_expires() {
+        let mut i = Input::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let reply = |time| Reply {
+            generation: 0,
+            field: Some(sample()),
+            time,
+            linked: true,
+            transient: false,
+        };
+        i.focus = Some(reply(now));
+        for row in 0..100 {
+            let t = at(row * 20);
+            i.focus_event(t);
+            assert!(i.position(1, POINT::default(), t).is_some());
+            if row % 4 == 3 {
+                i.last = Some(Instant::now());
+                i.accept(reply(t), 0);
+            }
+        }
+        i.focus_event(at(2000));
+        i.focus_event(at(2100));
+        assert!(i.position(1, POINT::default(), at(2149)).is_some());
+        assert!(i.position(1, POINT::default(), at(2150)).is_none());
+        i.focus = Some(reply(now));
+        i.focus_event(now);
+        i.last = Some(now);
+        i.accept(
+            Reply {
+                linked: false,
+                field: None,
+                ..reply(now)
+            },
+            0,
+        );
+        assert!(i.position(1, POINT::default(), now).is_none());
+        i.focus = Some(reply(now));
+        i.reset();
+        i.accept(reply(now), 1);
+        assert!(i.focus.is_none());
+    }
+    #[test]
+    #[ignore = "manual read-only UIA latency sample"]
+    fn profile_focus_metadata() {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let ui = automation().unwrap();
+            let mut times = Vec::new();
+            let mut misses = 0;
+            for _ in 0..100 {
+                let start = Instant::now();
+                if let Ok(a) = ui.GetFocusedElement() {
+                    let _ = a.CurrentProcessId();
+                    let _ = a.CurrentHasKeyboardFocus();
+                    let _ = a.CurrentControlType();
+                    times.push(start.elapsed().as_micros());
+                } else {
+                    misses += 1;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            drop(ui);
+            CoUninitialize();
+            times.sort_unstable();
+            let n = times.len();
+            assert!(n > 0);
+            println!(
+                "focus metadata us n={n} misses={misses} p50={} p95={} p99={}",
+                times[(n - 1) / 2],
+                times[(95 * n - 1) / 100],
+                times[(99 * n - 1) / 100]
+            );
+        }
+    }
+    #[test]
     fn same_window_focus_event_discards_pending_reply() {
         let reply = || Reply {
+            transient: false,
+            linked: false,
             generation: 0,
             field: Some(sample()),
             time: Instant::now(),
