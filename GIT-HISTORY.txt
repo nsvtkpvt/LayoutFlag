@@ -366,3 +366,23 @@ commit 34d4377797366ec70d407a6966354b846be8162c
  src/input.rs   | 372 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----------------
  src/runtime.rs |   2 +-
  7 files changed, 357 insertions(+), 46 deletions(-)
+commit 3e923e6f70ad68ac7d977780c593d07beb207b0a
+2026-12-24T22:11:24+03:00
+Обновить журнал локальной версии v1.2.11
+
+
+ GIT-HISTORY.txt | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+commit 49028a52c24bd2c5481d62830a2ff048ec20c8e5
+2026-12-24T23:17:13+03:00
+v1.2.12: сохранять аудиосессию и открывать микшер Windows из трея
+
+
+ CHANGELOG.md   |  4 ++++
+ CONSOLE.txt    |  3 +++
+ Cargo.lock     |  2 +-
+ Cargo.toml     |  2 +-
+ README.md      |  1 +
+ src/audio.rs   | 34 ++++++++++++++++++++++++++++++++++
+ src/runtime.rs | 27 +++++++++++++++++++++++++++
+ 7 files changed, 71 insertions(+), 2 deletions(-)
