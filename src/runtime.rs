@@ -340,6 +340,8 @@ impl App {
     unsafe fn select(&mut self, win: HWND) {
         #[cfg(feature = "flags")]
         self.layout_sound.focus(Instant::now());
+        #[cfg(feature = "flags")]
+        self.flags.cancel_pulse();
         self.win = win;
         self.pid = 0;
         self.tid = GetWindowThreadProcessId(win, &mut self.pid);
@@ -447,18 +449,20 @@ impl App {
             return;
         }
         let id = GetKeyboardLayout(self.tid) as usize;
-        if (id == 0 || id != self.layout || self.layout_sound.language.is_none())
+        let changed = (id == 0 || id != self.layout || self.layout_sound.language.is_none())
             && self.layout_sound.changed(id, Instant::now())
             && self.s.enabled
-            && self.s.sound
-            && GetForegroundWindow() == win
-        {
-            let _ = self.player.play(&self.dir, &self.s, false);
-        }
+            && GetForegroundWindow() == win;
         if id != 0 && id != self.layout {
             self.layout = id;
             self.lang = flag::language(id as u16);
             self.tray(false);
+        }
+        if changed {
+            self.flags.pulse();
+            if self.s.sound {
+                let _ = self.player.language(&self.dir, &self.s, &self.lang);
+            }
         }
         if !self.s.enabled {
             self.flags.display(None, &self.s);

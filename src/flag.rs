@@ -5,6 +5,7 @@ use std::{
     io::BufReader,
     path::Path,
     ptr::{null, null_mut},
+    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -246,9 +247,31 @@ impl CachedFlag {
     }
 }
 pub const TRAY: u32 = WM_APP + 10;
+fn pulse_level(ms: u128) -> u8 {
+    let distance = ms.abs_diff(500).min(500);
+    (((500 - distance) * 16 + 250) / 500) as u8
+}
+fn pulse_pixels(original: &[u32], level: u8) -> [u32; 384] {
+    let mut frame = [0; 384];
+    let k = u32::from(level);
+    for (i, p) in frame.iter_mut().enumerate() {
+        let (x, y) = (i % 24, i / 24);
+        let distance = x.min(23 - x).min(y.min(15 - y));
+        let src = original[i];
+        *p = if distance < 2 && k > 0 {
+            let blend = |v: u32, target: u32| ((v & 255) * (16 - k) + target * k + 8) / 16;
+            0xff000000 | (blend(src >> 16, 255) << 16) | (blend(src >> 8, 255) << 8) | blend(src, 0)
+        } else {
+            src
+        };
+    }
+    frame
+}
 const SS_ICON: u32 = 3;
 const SS_REALSIZEIMAGE: u32 = 2048;
 pub struct Flags {
+    pulse_start: Option<Instant>,
+    frame: Option<(u8, Image)>,
     pub popup: HWND,
     owner: HWND,
     cache: HashMap<String, CachedFlag>,
@@ -275,6 +298,8 @@ impl Flags {
         );
         Self {
             popup_alpha: 0,
+            pulse_start: None,
+            frame: None,
             popup,
             owner,
             cache: HashMap::new(),
@@ -302,6 +327,7 @@ impl Flags {
         if self.lang != lang {
             self.lang = lang.into();
             SendMessageW(self.popup, STM_SETICON, img.popup.icon as usize, 0);
+            self.frame = None;
         }
         let tray_icon = img.tray_icon(tray_transparency);
         let mut n = self.notify();
@@ -337,6 +363,8 @@ impl Flags {
     }
     pub unsafe fn clear(&mut self) {
         SendMessageW(self.popup, STM_SETICON, 0, 0);
+        self.frame = None;
+        self.pulse_start = None;
         self.lang.clear();
         self.cache.clear();
     }
@@ -348,6 +376,34 @@ impl Flags {
             self.popup_alpha = value;
         }
     }
+    pub fn pulse(&mut self) {
+        self.pulse_start = Some(Instant::now());
+    }
+    pub fn cancel_pulse(&mut self) {
+        self.pulse_start = None;
+    }
+    unsafe fn animate(&mut self) {
+        if self.pulse_start.is_none() && self.frame.is_none() {
+            return;
+        }
+        let ms = self.pulse_start.map_or(1000, |t| t.elapsed().as_millis());
+        if ms >= 1000 {
+            self.pulse_start = None;
+        }
+        let level = pulse_level(ms);
+        if self.frame.as_ref().map_or(0, |f| f.0) == level {
+            return;
+        }
+        let Some(base) = self.cache.get(&self.lang) else {
+            return;
+        };
+        let next = (level > 0).then(|| (level, make_icon(&pulse_pixels(&base.pixels, level))));
+        let handle = next.as_ref().map_or(base.popup.icon, |f| f.1.icon);
+        if !handle.is_null() {
+            SendMessageW(self.popup, STM_SETICON, handle as usize, 0);
+            self.frame = next;
+        }
+    }
     pub unsafe fn display(&mut self, p: Option<POINT>, s: &Settings) {
         let Some(p) = p else {
             if self.last.take().is_some() {
@@ -355,6 +411,7 @@ impl Flags {
             }
             return;
         };
+        self.animate();
         self.set_transparency(s.transparency);
         let mut mon = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -377,6 +434,22 @@ impl Flags {
             self.last = Some(pos);
         }
     }
+}
+#[test]
+fn pulse_timing_and_border() {
+    assert_eq!(
+        [0, 250, 500, 750, 1000, 1100].map(pulse_level),
+        [0, 8, 16, 8, 0, 0]
+    );
+    let original = [0xff767676; 384];
+    assert_eq!(pulse_pixels(&original, 0), original);
+    let peak = pulse_pixels(&original, 16);
+    assert_eq!(
+        peak.iter().filter(|&&p| p == 0xffffff00).count(),
+        384 - 20 * 12
+    );
+    assert_eq!(peak[2 * 24 + 2], original[2 * 24 + 2]);
+    assert_eq!(peak[25], 0xffffff00);
 }
 impl Drop for Flags {
     fn drop(&mut self) {

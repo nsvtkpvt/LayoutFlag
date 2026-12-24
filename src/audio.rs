@@ -121,6 +121,19 @@ pub struct Player {
     cache: Option<(String, u8, Vec<u8>)>,
 }
 impl Player {
+    pub fn language(&mut self, dir: &Path, s: &Settings, lang: &str) -> io::Result<()> {
+        let file = match lang {
+            "ru" => "ru.wav",
+            "en" => "en.wav",
+            _ => return self.play(dir, s, false),
+        };
+        if dir.join("Sounds").join(file).is_file()
+            && self.play_tone(dir, file, s.volume, false).is_ok()
+        {
+            return Ok(());
+        }
+        self.play(dir, s, false)
+    }
     pub fn stop(&self) {
         if self.cache.is_some() {
             unsafe {
@@ -129,7 +142,9 @@ impl Player {
         }
     }
     pub fn play(&mut self, dir: &Path, s: &Settings, refresh: bool) -> io::Result<()> {
-        let (key, volume) = (&s.tone, s.volume);
+        self.play_tone(dir, &s.tone, s.volume, refresh)
+    }
+    fn play_tone(&mut self, dir: &Path, key: &str, volume: u8, refresh: bool) -> io::Result<()> {
         self.stop();
         if volume == 0 {
             return Ok(());
@@ -140,7 +155,7 @@ impl Player {
                 .as_ref()
                 .is_some_and(|(tone, vol, _)| tone == key && *vol == volume)
         {
-            *cache = Some((key.clone(), volume, load(dir, key, volume)?));
+            *cache = Some((key.to_owned(), volume, load(dir, key, volume)?));
         }
         // Keep the buffer owned until playback has stopped, including on exit.
         let bytes = &cache.as_ref().unwrap().2;

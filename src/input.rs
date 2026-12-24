@@ -616,8 +616,11 @@ fn single_insertion(count: Option<i32>, distance: Option<i32>) -> bool {
     count == Some(1) && distance == Some(0)
 }
 #[cfg(feature = "flags")]
-unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> {
-    let ty = a.CurrentControlType().ok()?;
+unsafe fn field(
+    a: &IUIAutomationElement,
+    mode: usize,
+    ty: UIA_CONTROLTYPE_ID,
+) -> Option<(Field, bool)> {
     let extended = extended_field(ty);
     if (!extended && ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
         || !a.CurrentIsEnabled().ok()?.as_bool()
@@ -740,6 +743,57 @@ fn bridge_gap(field: &mut Field, old: Field, sampled: Instant, now: Instant, sam
         field.hold_until = Some(deadline);
     }
 }
+#[cfg(feature = "flags")]
+fn suggestion_candidate(ty: UIA_CONTROLTYPE_ID, generation: usize, saved: usize) -> bool {
+    generation == saved && ty == UIA_ListItemControlTypeId
+}
+// Chrome reports keyboard focus on the active suggestion even on hover.
+// Follow only the specific list controlled by the last editable combo box.
+#[cfg(feature = "flags")]
+unsafe fn suggestion_field(
+    ui: &IUIAutomation,
+    item: &IUIAutomationElement,
+    combo: &IUIAutomationElement,
+    j: &Job,
+) -> Option<Field> {
+    let list = ui.RawViewWalker().ok()?.GetParentElement(item).ok()?;
+    if list.CurrentControlType().ok()? != UIA_ListControlTypeId
+        || list.CurrentProcessId().ok()? != j.pid as i32
+        || combo.CurrentProcessId().ok()? != j.pid as i32
+        || combo.CurrentIsOffscreen().ok()?.as_bool()
+        || combo
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+            .ok()?
+            .CurrentExpandCollapseState()
+            .ok()?
+            != ExpandCollapseState_Expanded
+    {
+        return None;
+    }
+    let targets = combo.CurrentControllerFor().ok()?;
+    for i in 0..targets.Length().ok()?.min(6) {
+        if ui
+            .CompareElements(&list, &targets.GetElement(i).ok()?)
+            .ok()?
+            .as_bool()
+        {
+            let ty = combo.CurrentControlType().ok()?;
+            if ty != UIA_ComboBoxControlTypeId {
+                return None;
+            }
+            return field(combo, j.mode, ty).map(|(f, _)| f);
+        }
+    }
+    None
+}
+#[cfg(all(test, feature = "flags"))]
+#[test]
+fn suggestions_require_same_window_and_list_item() {
+    assert!(suggestion_candidate(UIA_ListItemControlTypeId, 7, 7));
+    assert!(!suggestion_candidate(UIA_ListItemControlTypeId, 8, 7));
+    assert!(!suggestion_candidate(UIA_DocumentControlTypeId, 7, 7));
+    assert!(!suggestion_candidate(UIA_ButtonControlTypeId, 7, 7));
+}
 unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<AtomicUsize>) {
     let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
     let mut api: Option<IUIAutomation> = None;
@@ -750,7 +804,11 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
     let mut last = 0;
     #[cfg(feature = "flags")]
     let mut previous: Option<(usize, usize, IUIAutomationElement, Field, Instant)> = None;
+    #[cfg(feature = "flags")]
+    let mut combo: Option<(usize, IUIAutomationElement)> = None;
     while let Ok(j) = rx.recv() {
+        #[cfg(feature = "flags")]
+        let last_combo = combo.take();
         #[cfg(feature = "flags")]
         let prior = previous.take();
         #[cfg(feature = "words")]
@@ -784,7 +842,10 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                             }
                             #[cfg(feature = "flags")]
                             if j.mode != 0 {
-                                if let Some((mut f, missing_geometry)) = field(&a, j.mode) {
+                                let ty = a.CurrentControlType().ok();
+                                if let Some((mut f, missing_geometry)) =
+                                    ty.and_then(|t| field(&a, j.mode, t))
+                                {
                                     if missing_geometry {
                                         if let Some((
                                             generation,
@@ -812,11 +873,28 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                                     if j.active(&gen)
                                         && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
                                     {
+                                        if ty == Some(UIA_ComboBoxControlTypeId) {
+                                            combo = Some((j.generation, a.clone()));
+                                        }
                                         if f.at.is_some() && f.hold_until.is_none() {
                                             previous =
                                                 Some((j.generation, j.field_epoch, a, f, j.queued));
                                         }
                                         focus = Some(f);
+                                    }
+                                } else if let (Some(ty), Some((generation, owner))) =
+                                    (ty, last_combo)
+                                {
+                                    if suggestion_candidate(ty, j.generation, generation) {
+                                        if let Some(f) = suggestion_field(ui, &a, &owner, &j) {
+                                            if j.active(&gen)
+                                                && a.CurrentHasKeyboardFocus()
+                                                    .is_ok_and(|v| v.as_bool())
+                                            {
+                                                combo = Some((generation, owner));
+                                                focus = Some(f);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -838,6 +916,8 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
     }
     #[cfg(feature = "flags")]
     drop(previous);
+    #[cfg(feature = "flags")]
+    drop(combo);
     drop(api);
     if ok {
         CoUninitialize();
