@@ -52,6 +52,8 @@ const PREVIEW: u32 = WM_APP + 3;
 const RESTART: u32 = WM_APP + 4;
 #[cfg(feature = "flags")]
 const CONTEXT: u32 = WM_APP + 5;
+#[cfg(feature = "flags")]
+const MIXER: u32 = WM_APP + 17;
 const TEXT_CHANGED: u32 = WM_APP + 6;
 const FIELD_CHANGED: u32 = WM_APP + 16;
 const EXIT: u32 = WM_APP + 7;
@@ -368,6 +370,8 @@ impl App {
             self.field_hook = null_mut();
         }
         let pause = self.s.game && IsIconic(win) == 0 && input::listed(&self.s.games, &path);
+        #[cfg(feature = "flags")]
+        self.player.mixer(!pause && self.s.enabled && self.s.sound);
         if pause != self.paused {
             self.paused = pause;
             #[cfg(feature = "gui")]
@@ -520,6 +524,13 @@ impl App {
         for (i, (text, _)) in actions.iter().enumerate() {
             AppendMenuW(m, MF_STRING, i + 1, wide(text).as_ptr());
         }
+        InsertMenuW(
+            m,
+            1,
+            MF_BYPOSITION | MF_STRING,
+            MIXER as usize,
+            wide("Микшер громкости Windows").as_ptr(),
+        );
         SetForegroundWindow(self.h);
         let id = TrackPopupMenu(
             m,
@@ -531,6 +542,22 @@ impl App {
             null(),
         );
         DestroyMenu(m);
+        if id == MIXER as i32 {
+            post(WM_NULL, 0, 0);
+            if windows_sys::Win32::UI::Shell::ShellExecuteW(
+                self.h,
+                null(),
+                wide("ms-settings:apps-volume").as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            ) as isize
+                <= 32
+            {
+                message(self.h, "Не удалось открыть микшер громкости Windows");
+            }
+            return;
+        }
         #[cfg(feature = "gui")]
         if id != 0 {
             post(id as u32, 0, 0);

@@ -116,11 +116,45 @@ fn load(dir: &Path, tone: &str, volume: u8) -> io::Result<Vec<u8>> {
     scale(&mut wav, volume).ok_or_else(|| error("Нужен WAV PCM 8, 16, 24 или 32 бит"))?;
     Ok(wav)
 }
+// Keep the default process session shared with PlaySound alive between cues.
+// No buffers are submitted to this handle; Windows owns the mixer level.
+struct MixerSession(HWAVEOUT);
+impl MixerSession {
+    fn open() -> Option<Self> {
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: 24000,
+            nAvgBytesPerSec: 48000,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let mut handle = null_mut();
+        let result = unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) };
+        (result == 0).then(|| Self(handle))
+    }
+}
+impl Drop for MixerSession {
+    fn drop(&mut self) {
+        unsafe {
+            waveOutClose(self.0);
+        }
+    }
+}
 #[derive(Default)]
 pub struct Player {
+    mixer: Option<MixerSession>,
     cache: Option<(String, u8, Vec<u8>)>,
 }
 impl Player {
+    pub fn mixer(&mut self, active: bool) {
+        if !active {
+            self.mixer = None;
+        } else if self.mixer.is_none() {
+            self.mixer = MixerSession::open();
+        }
+    }
     pub fn language(&mut self, dir: &Path, s: &Settings, lang: &str) -> io::Result<()> {
         let file = match lang {
             "ru" => "ru.wav",
