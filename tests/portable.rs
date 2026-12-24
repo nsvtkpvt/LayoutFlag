@@ -47,7 +47,7 @@ fn menu_navigation() {
     let d = Copy::new("menu");
     let mut keys = String::from("99\n2\n");
     #[cfg(feature = "flags")]
-    keys.push_str("3\n2\n121\n2\n36\n9\n35\n10\n65\n0\n");
+    keys.push_str("3\n2\n121\n2\n36\n9\n35\n10\n65\n11\n85\n0\n");
     #[cfg(feature = "words")]
     keys.push_str(if cfg!(feature = "flags") {
         "4\n"
@@ -80,6 +80,8 @@ fn menu_navigation() {
     assert!(d.ini().contains("Enabled=False") && d.ini().contains("Game=True"));
     #[cfg(feature = "flags")]
     assert!(d.ini().contains("Gap=36") && text.contains("Недопустимое число"));
+    #[cfg(feature = "flags")]
+    assert!(d.ini().contains("VoiceSpeed=85") && text.contains("Скорость голосов: 85%"));
     #[cfg(feature = "flags")]
     assert!(d.ini().contains("Transparency=35") && d.ini().contains("TrayTransparency=65"));
     #[cfg(feature = "words")]
@@ -290,4 +292,20 @@ fn sound_bounds() {
         }
     }
     assert_eq!(d.0.join("Words.json").exists(), cfg!(feature = "words"));
+}
+#[cfg(feature = "flags")]
+#[test]
+fn voice_speed_bounds() {
+    let d = Copy::new("voice-speed");
+    for speed in ["50", "75", "100", "133", "200"] {
+        d.run(&["voice-speed", speed], "", true);
+        assert!(d.ini().lines().any(|l| l == format!("VoiceSpeed={speed}")));
+    }
+    let saved = d.ini();
+    for speed in ["49", "201", "-1", "abc"] {
+        d.run(&["voice-speed", speed], "", false);
+        assert_eq!(saved, d.ini());
+    }
+    d.run(&["play", "ru"], "", false);
+    assert_eq!(saved, d.ini());
 }

@@ -182,7 +182,7 @@ fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
                 format!("Звук: {tone}"),
                 Value("tone", "1 — мягкий, 2 — системный или имя WAV из Sounds"),
             ));
-            items.push(("Прослушать".into(), Run(&["play"])));
+            items.push(("Прослушать обычный сигнал".into(), Run(&["play"])));
             items.push((
                 format!("Прозрачность флага у курсора: {}%", s.transparency),
                 Value(
@@ -197,6 +197,15 @@ fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
                     "Прозрачность значка (0 — непрозрачный, 90 — едва видимый)",
                 ),
             ));
+            items.push((
+                format!("Скорость голосов: {}%", s.voice_speed),
+                Value(
+                    "voice-speed",
+                    "Скорость обоих голосов (50–200, 100 — как в файле)",
+                ),
+            ));
+            items.push(("Прослушать РУС".into(), Run(&["play", "ru"])));
+            items.push(("Прослушать ENG".into(), Run(&["play", "en"])));
         }
         #[cfg(feature = "words")]
         Words => {

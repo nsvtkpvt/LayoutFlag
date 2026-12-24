@@ -86,6 +86,8 @@ pub struct Settings {
     pub enabled: bool,
     pub sound: bool,
     pub volume: u8,
+    #[cfg(feature = "flags")]
+    pub voice_speed: u8,
     pub tone: String,
     pub flip: bool,
     pub gap: i32,
@@ -103,6 +105,14 @@ pub struct Settings {
     pub lookup: Arc<HashMap<String, String>>,
     extra: Vec<String>,
 }
+#[cfg(feature = "flags")]
+pub fn voice_speed(value: &str) -> io::Result<u8> {
+    value
+        .parse()
+        .ok()
+        .filter(|n| (50..=200).contains(n))
+        .ok_or_else(|| error("VoiceSpeed: укажите скорость от 50 до 200 %"))
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -115,6 +125,8 @@ impl Default for Settings {
             enabled: true,
             sound: false,
             volume: 45,
+            #[cfg(feature = "flags")]
+            voice_speed: 100,
             tone: String::new(),
             flip: true,
             gap: 12,
@@ -233,6 +245,8 @@ impl Settings {
                     "Sound",
                     "Tone",
                     "Volume",
+                    #[cfg(feature = "flags")]
+                    "VoiceSpeed",
                     "Gap",
                     "Replace",
                     "Apps",
@@ -279,6 +293,8 @@ impl Settings {
                     "Sound" => s.sound = yes,
                     "Tone" => s.tone = v.into(),
                     "Volume" => s.volume = v.parse().unwrap_or(45).min(100),
+                    #[cfg(feature = "flags")]
+                    "VoiceSpeed" => s.voice_speed = voice_speed(v)?,
                     "Gap" => s.gap = v.parse().unwrap_or(12).clamp(0, 120),
                     #[cfg(feature = "flags")]
                     "Transparency" | "TrayTransparency" => {
@@ -412,8 +428,8 @@ impl Settings {
         );
         #[cfg(feature = "flags")]
         data.push_str(&format!(
-            "Transparency={}\r\nTrayTransparency={}\r\n",
-            self.transparency, self.tray_transparency
+            "Transparency={}\r\nTrayTransparency={}\r\nVoiceSpeed={}\r\n",
+            self.transparency, self.tray_transparency, self.voice_speed
         ));
         if !self.extra.is_empty() {
             data.push_str(&self.extra.join("\r\n"));
