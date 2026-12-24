@@ -53,6 +53,7 @@ const RESTART: u32 = WM_APP + 4;
 #[cfg(feature = "flags")]
 const CONTEXT: u32 = WM_APP + 5;
 const TEXT_CHANGED: u32 = WM_APP + 6;
+const FIELD_CHANGED: u32 = WM_APP + 16;
 const EXIT: u32 = WM_APP + 7;
 #[cfg(feature = "gui")]
 const OPEN: u32 = WM_APP + 8;
@@ -110,6 +111,8 @@ unsafe extern "system" fn event(
     post(
         if kind == EVENT_SYSTEM_FOREGROUND {
             FOREGROUND
+        } else if kind == EVENT_OBJECT_FOCUS {
+            FIELD_CHANGED
         } else {
             TEXT_CHANGED
         },
@@ -257,6 +260,7 @@ struct App {
     player: audio::Player,
     foreground: HWINEVENTHOOK,
     values: HWINEVENTHOOK,
+    field_hook: HWINEVENTHOOK,
     win: HWND,
     pid: u32,
     tid: u32,
@@ -357,6 +361,10 @@ impl App {
             UnhookWinEvent(self.values);
             self.values = null_mut();
         }
+        if !self.field_hook.is_null() {
+            UnhookWinEvent(self.field_hook);
+            self.field_hook = null_mut();
+        }
         let pause = self.s.game && IsIconic(win) == 0 && input::listed(&self.s.games, &path);
         if pause != self.paused {
             self.paused = pause;
@@ -380,6 +388,18 @@ impl App {
             #[cfg(feature = "gui")]
             self.flush();
             return;
+        }
+        #[cfg(feature = "flags")]
+        if self.s.enabled && self.s.mode != 0 && self.pid != 0 {
+            self.field_hook = SetWinEventHook(
+                EVENT_OBJECT_FOCUS,
+                EVENT_OBJECT_FOCUS,
+                null_mut(),
+                Some(event),
+                self.pid,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
         }
         if self.s.enabled && self.input.allowed && self.pid != 0 {
             self.values = SetWinEventHook(
@@ -557,6 +577,8 @@ impl App {
                         self.select(GetForegroundWindow());
                         self.tick();
                     }
+                    #[cfg(feature = "flags")]
+                    FIELD_CHANGED => self.input.field_changed(),
                     #[cfg(feature = "words")]
                     TEXT_CHANGED => self.input.dirty(),
                     #[cfg(feature = "flags")]
@@ -649,7 +671,7 @@ impl Drop for App {
     fn drop(&mut self) {
         unsafe {
             self.input.reset();
-            for hook in [self.foreground, self.values] {
+            for hook in [self.foreground, self.values, self.field_hook] {
                 if !hook.is_null() {
                     UnhookWinEvent(hook);
                 }
@@ -792,6 +814,7 @@ unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
         player: Default::default(),
         foreground: null_mut(),
         values: null_mut(),
+        field_hook: null_mut(),
         win: null_mut(),
         pid: 0,
         tid: 0,

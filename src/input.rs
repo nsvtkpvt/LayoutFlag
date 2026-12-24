@@ -59,6 +59,8 @@ unsafe fn send(h: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
         .then_some(r)
 }
 struct Job {
+    #[cfg(feature = "flags")]
+    field_epoch: usize,
     queued: Instant,
     win: usize,
     #[cfg(feature = "words")]
@@ -84,6 +86,8 @@ impl Job {
 struct Field {
     rect: RECT,
     at: Option<POINT>,
+    #[cfg(feature = "flags")]
+    hold_until: Option<Instant>,
 }
 struct Reply {
     generation: usize,
@@ -273,6 +277,8 @@ fn hidden_edit() {
             );
             assert!(!h.is_null());
             let job = Job {
+                #[cfg(feature = "flags")]
+                field_epoch: 0,
                 queued: Instant::now(),
                 win: GetForegroundWindow() as usize,
                 tid: GetCurrentThreadId(),
@@ -342,6 +348,8 @@ fn hidden_edit_limits() {
             }
             send(h, EM_SETSEL, pos, pos as isize).unwrap();
             let j = Job {
+                #[cfg(feature = "flags")]
+                field_epoch: 0,
                 queued: Instant::now(),
                 win: GetForegroundWindow() as usize,
                 tid: GetCurrentThreadId(),
@@ -512,8 +520,27 @@ unsafe fn search(
     }
     Ok(())
 }
+fn checked_point([x, y, w, h]: [f64; 4], r: RECT) -> Option<POINT> {
+    let mid = y + h / 2.;
+    if ![x, y, w, h].iter().all(|n| n.is_finite() && n.abs() < 1e8)
+        || w < 0.
+        || h <= 0.
+        || r.left >= r.right
+        || r.top >= r.bottom
+        || x < r.left as f64
+        || x > r.right as f64
+        || mid < r.top as f64
+        || mid >= r.bottom as f64
+    {
+        return None;
+    }
+    Some(POINT {
+        x: x.floor() as i32,
+        y: mid.floor() as i32,
+    })
+}
 #[cfg(feature = "flags")]
-unsafe fn caret(range: &IUIAutomationTextRange) -> Option<POINT> {
+unsafe fn caret(range: &IUIAutomationTextRange, rect: RECT) -> Option<POINT> {
     let arr = range.GetBoundingRectangles().ok()?;
     if arr.is_null() {
         return None;
@@ -523,26 +550,36 @@ unsafe fn caret(range: &IUIAutomationTextRange) -> Option<POINT> {
         if SafeArrayGetDim(arr) != 1
             || SafeArrayGetElemsize(arr) != 8
             || SafeArrayGetLBound(arr, 1).ok()? != 0
-            || SafeArrayGetUBound(arr, 1).ok()? < 3
+            || SafeArrayGetUBound(arr, 1).ok()? != 3
         {
             return None;
         }
         for (i, c) in coords.iter_mut().enumerate() {
             SafeArrayGetElement(arr, &(i as i32), (c as *mut f64).cast()).ok()?;
         }
-        Some(POINT {
-            x: coords[0] as i32,
-            y: (coords[1] + coords[3] / 2.) as i32,
-        })
+        checked_point(coords, rect)
     })();
     let _ = SafeArrayDestroy(arr);
     result
 }
 #[cfg(feature = "flags")]
-unsafe fn field(a: &IUIAutomationElement) -> Option<Field> {
+unsafe fn readonly(range: &IUIAutomationTextRange) -> bool {
+    range
+        .GetAttributeValue(UIA_IsReadOnlyAttributeId)
+        .ok()
+        .and_then(|v| bool::try_from(&v).ok())
+        .unwrap_or(false)
+}
+#[cfg(feature = "flags")]
+fn single_insertion(count: Option<i32>, distance: Option<i32>) -> bool {
+    count == Some(1) && distance == Some(0)
+}
+#[cfg(feature = "flags")]
+unsafe fn field(a: &IUIAutomationElement, mode: usize) -> Option<(Field, bool)> {
     let ty = a.CurrentControlType().ok()?;
     if (ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
         || !a.CurrentIsEnabled().ok()?.as_bool()
+        || a.CurrentIsPassword().ok()?.as_bool()
     {
         return None;
     }
@@ -561,20 +598,63 @@ unsafe fn field(a: &IUIAutomationElement) -> Option<Field> {
         right: r.right,
         bottom: r.bottom,
     };
-    let mut at = None;
-    if let Ok(tp) = a.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-        if let Ok(range) = tp.GetSelection().and_then(|sel| sel.GetElement(0)) {
-            if let Ok(attr) = range.GetAttributeValue(UIA_IsReadOnlyAttributeId) {
-                if bool::try_from(&attr).unwrap_or(false) {
+    let mut f = Field {
+        rect,
+        at: None,
+        hold_until: None,
+    };
+    let direct = (mode == 1)
+        .then(|| {
+            a.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
+                .ok()
+        })
+        .flatten();
+    if let Some(tp) = &direct {
+        let mut active = windows::core::BOOL::default();
+        if let Ok(range) = tp.GetCaretRange(&mut active) {
+            if active.as_bool() {
+                if readonly(&range) {
                     return None;
                 }
+                f.at = caret(&range, rect);
+                if f.at.is_some() {
+                    return Some((f, false));
+                }
             }
-            at = caret(&range);
         }
-    } else if ty == UIA_DocumentControlTypeId {
-        return None;
     }
-    Some(Field { rect, at })
+    let legacy = if direct.is_none() {
+        a.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()
+    } else {
+        None
+    };
+    let Some(tp) = direct.as_deref().or(legacy.as_ref()) else {
+        return (ty == UIA_EditControlTypeId).then_some((f, false));
+    };
+    if let Ok(sel) = tp.GetSelection() {
+        if let Ok(range) = sel.GetElement(0) {
+            if readonly(&range) {
+                return None;
+            }
+            if mode == 1
+                && single_insertion(
+                    sel.Length().ok(),
+                    range
+                        .CompareEndpoints(
+                            TextPatternRangeEndpoint_Start,
+                            &range,
+                            TextPatternRangeEndpoint_End,
+                        )
+                        .ok(),
+                )
+            {
+                f.at = caret(&range, rect);
+                return Some((f, f.at.is_none()));
+            }
+        }
+    }
+    Some((f, false))
 }
 unsafe fn automation() -> windows::core::Result<IUIAutomation> {
     use windows::core::Interface;
@@ -598,6 +678,19 @@ fn automation_budget() {
         CoUninitialize();
     }
 }
+#[cfg(feature = "flags")]
+fn bridge_gap(field: &mut Field, old: Field, sampled: Instant, now: Instant, same: bool) {
+    let a = field.rect;
+    let b = old.rect;
+    let deadline = sampled + Duration::from_millis(120);
+    if same
+        && now < deadline
+        && (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+    {
+        field.at = old.at;
+        field.hold_until = Some(deadline);
+    }
+}
 unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<AtomicUsize>) {
     let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
     let mut api: Option<IUIAutomation> = None;
@@ -606,7 +699,11 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
     let mut history = History::default();
     #[cfg(feature = "words")]
     let mut last = 0;
+    #[cfg(feature = "flags")]
+    let mut previous: Option<(usize, usize, IUIAutomationElement, Field, Instant)> = None;
     while let Ok(j) = rx.recv() {
+        #[cfg(feature = "flags")]
+        let prior = previous.take();
         #[cfg(feature = "words")]
         if last != j.generation {
             history = History::default();
@@ -638,7 +735,41 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                             }
                             #[cfg(feature = "flags")]
                             if j.mode != 0 {
-                                focus = field(&a);
+                                if let Some((mut f, missing_geometry)) = field(&a, j.mode) {
+                                    if missing_geometry {
+                                        if let Some((
+                                            generation,
+                                            epoch,
+                                            old_element,
+                                            old,
+                                            sampled,
+                                        )) = prior
+                                        {
+                                            if generation == j.generation
+                                                && epoch == j.field_epoch
+                                                && sampled.elapsed() < Duration::from_millis(120)
+                                            {
+                                                bridge_gap(
+                                                    &mut f,
+                                                    old,
+                                                    sampled,
+                                                    Instant::now(),
+                                                    ui.CompareElements(&a, &old_element)
+                                                        .is_ok_and(|v| v.as_bool()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if j.active(&gen)
+                                        && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
+                                    {
+                                        if f.at.is_some() && f.hold_until.is_none() {
+                                            previous =
+                                                Some((j.generation, j.field_epoch, a, f, j.queued));
+                                        }
+                                        focus = Some(f);
+                                    }
+                                }
                             }
                         }
                     }
@@ -656,6 +787,8 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
             break;
         }
     }
+    #[cfg(feature = "flags")]
+    drop(previous);
     drop(api);
     if ok {
         CoUninitialize();
@@ -663,6 +796,10 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
 }
 #[derive(Default)]
 pub struct Input {
+    #[cfg(feature = "flags")]
+    field_epoch: usize,
+    #[cfg(feature = "flags")]
+    native_active: bool,
     worker: Option<std::thread::JoinHandle<()>>,
     channel: Option<(mpsc::SyncSender<Job>, mpsc::Receiver<Reply>)>,
     busy: bool,
@@ -690,6 +827,22 @@ impl Drop for Input {
     }
 }
 impl Input {
+    fn accept(&mut self, r: Reply, generation: usize) {
+        if r.generation == generation
+            && self
+                .last
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            self.focus = Some(r);
+        }
+    }
+    #[cfg(feature = "flags")]
+    pub fn field_changed(&mut self) {
+        // Discard the outstanding UIA result without resetting word replacement history.
+        self.field_epoch = self.field_epoch.wrapping_add(1);
+        self.focus = None;
+        self.last = None;
+    }
     pub fn reset(&mut self) {
         self.gen.fetch_add(1, Ordering::Release);
         self.focus = None;
@@ -720,22 +873,43 @@ impl Input {
         if cfg!(feature = "flags") && (s.mode == 1 || s.mode == 2) {
             let info = gui(tid);
             let h = info.hwndCaret;
-            if !h.is_null()
-                && h == info.hwndFocus
-                && info.rcCaret.bottom > info.rcCaret.top
-                && GetWindowLongW(h, GWL_STYLE) & ES_READONLY == 0
-            {
-                let r = info.rcCaret;
-                let mut point = POINT {
-                    x: r.left,
-                    y: (r.top + r.bottom) / 2,
-                };
-                native = Some(if s.mode == 1 && ClientToScreen(h, &mut point) != 0 {
-                    point
-                } else {
-                    mouse
-                });
+            if !h.is_null() && h == info.hwndFocus && info.rcCaret.bottom > info.rcCaret.top {
+                let style = GetWindowLongW(h, GWL_STYLE);
+                // Style bits are class-specific. Let UIA check ambiguous custom controls.
+                if style & (ES_PASSWORD | ES_READONLY) != 0 {
+                    let mut class = [0; 96];
+                    GetClassNameW(h, class.as_mut_ptr(), 96);
+                    let name = decode(&class).to_ascii_lowercase();
+                    if name == "edit"
+                        || name.starts_with("richedit")
+                        || name.starts_with("windowsforms10.edit.")
+                    {
+                        #[cfg(feature = "flags")]
+                        self.field_changed();
+                        return None;
+                    }
+                }
+                if style & (ES_PASSWORD | ES_READONLY) == 0 {
+                    let r = info.rcCaret;
+                    let mut point = POINT {
+                        x: r.left,
+                        y: r.top.midpoint(r.bottom),
+                    };
+                    let mut bounds = RECT::default();
+                    if s.mode == 2 {
+                        native = Some(mouse);
+                    } else if ClientToScreen(h, &mut point) != 0
+                        && GetWindowRect(h, &mut bounds) != 0
+                    {
+                        native = checked_point([point.x as f64, point.y as f64, 0., 1.], bounds);
+                    }
+                }
             }
+        }
+        #[cfg(feature = "flags")]
+        if self.native_active != native.is_some() {
+            self.native_active = native.is_some();
+            self.field_changed();
         }
         let mode = if cfg!(feature = "flags") && native.is_none() {
             s.mode
@@ -756,17 +930,11 @@ impl Input {
             self.channel = Some((tx, answer));
             self.worker = Some(worker);
         }
-        let (tx, rx) = self.channel.as_ref()?;
+        let (_, rx) = self.channel.as_ref()?;
         match rx.try_recv() {
             Ok(r) => {
                 self.busy = false;
-                if r.generation == generation
-                    && self
-                        .last
-                        .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
-                {
-                    self.focus = Some(r);
-                }
+                self.accept(r, generation);
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.channel = None;
@@ -794,8 +962,13 @@ impl Input {
                 .last
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(ms))
         {
-            self.busy = tx
+            self.busy = self
+                .channel
+                .as_ref()?
+                .0
                 .try_send(Job {
+                    #[cfg(feature = "flags")]
+                    field_epoch: self.field_epoch,
                     queued: Instant::now(),
                     win: win as usize,
                     #[cfg(feature = "words")]
@@ -822,7 +995,13 @@ impl Input {
         }
         let f = r.field?;
         match mode {
-            1 => Some(f.at.unwrap_or(mouse)),
+            1 => {
+                #[cfg(feature = "flags")]
+                if f.hold_until.is_some_and(|t| Instant::now() >= t) {
+                    return Some(mouse);
+                }
+                Some(f.at.unwrap_or(mouse))
+            }
             2 => Some(mouse),
             3 if mouse.x >= f.rect.left
                 && mouse.x < f.rect.right
@@ -833,5 +1012,101 @@ impl Input {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(all(test, feature = "flags"))]
+mod caret_tests {
+    use super::*;
+    fn sample() -> Field {
+        Field {
+            rect: RECT {
+                left: -1900,
+                top: -600,
+                right: -80,
+                bottom: 400,
+            },
+            at: Some(POINT { x: -100, y: 20 }),
+            hold_until: None,
+        }
+    }
+    #[test]
+    fn empty_line_and_scaled_negative_screen() {
+        let p = checked_point([-140.5, -60.5, 0., 21.], sample().rect).unwrap();
+        assert_eq!((p.x, p.y), (-141, -50));
+        assert!(checked_point([-80., 0., 0., 16.], sample().rect).is_some());
+    }
+    #[test]
+    fn rejects_invalid_or_off_field_geometry() {
+        for coords in [
+            [0., 0., 0., 0.],
+            [-100., 1., 0., 0.],
+            [-100., 400., 0., 10.],
+            [-100., 0., -1., 10.],
+            [f64::NAN, 0., 1., 10.],
+            [-100., 0., 1., f64::INFINITY],
+            [20., 0., 1., 10.],
+        ] {
+            assert!(checked_point(coords, sample().rect).is_none());
+        }
+    }
+    #[test]
+    fn selection_is_not_an_insertion_point() {
+        assert!(single_insertion(Some(1), Some(0)));
+        for (n, d) in [(1, -1), (1, 1), (2, 0), (0, 0)] {
+            assert!(!single_insertion(Some(n), Some(d)));
+        }
+        assert!(!single_insertion(Some(1), None));
+    }
+    #[test]
+    fn hold_only_same_element_and_bounds_for_120ms() {
+        let start = Instant::now();
+        for (same, shift, ms, expected) in [
+            (true, 0, 119, true),
+            (true, 0, 120, false),
+            (false, 0, 10, false),
+            (true, 1, 10, false),
+        ] {
+            let mut f = sample();
+            f.at = None;
+            f.rect.left += shift;
+            bridge_gap(
+                &mut f,
+                sample(),
+                start,
+                start + Duration::from_millis(ms),
+                same,
+            );
+            assert_eq!(f.at.is_some(), expected);
+            if expected {
+                assert_eq!(f.hold_until, Some(start + Duration::from_millis(120)));
+            }
+        }
+    }
+    #[test]
+    fn same_window_focus_event_discards_pending_reply() {
+        let reply = || Reply {
+            generation: 0,
+            field: Some(sample()),
+            time: Instant::now(),
+        };
+        let mut i = Input::default();
+        i.field_changed();
+        i.allowed = true;
+        i.last = Some(Instant::now());
+        i.busy = true;
+        i.accept(reply(), 0);
+        assert!(i.focus.is_some());
+        i.field_changed();
+        assert!(i.focus.is_none());
+        i.accept(reply(), 0);
+        assert!(i.focus.is_none());
+        assert!(i.allowed && i.busy);
+        i.last = Some(Instant::now());
+        i.accept(reply(), 1);
+        assert!(i.focus.is_none());
+        i.last = Some(Instant::now() - Duration::from_millis(501));
+        i.accept(reply(), 0);
+        assert!(i.focus.is_none());
     }
 }
