@@ -379,6 +379,10 @@ impl Flags {
     pub fn pulse(&mut self) {
         self.pulse_start = Some(Instant::now());
     }
+    pub fn pulsing(&self) -> bool {
+        self.pulse_start
+            .is_some_and(|t| t.elapsed().as_millis() < 1000)
+    }
     pub fn cancel_pulse(&mut self) {
         self.pulse_start = None;
     }

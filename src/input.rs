@@ -1071,6 +1071,13 @@ impl Drop for Input {
     }
 }
 impl Input {
+    #[cfg(feature = "flags")]
+    pub fn waiting(&self) -> bool {
+        self.busy
+            && self
+                .last
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+    }
     fn accept(&mut self, r: Reply, generation: usize) {
         #[cfg(feature = "flags")]
         if r.field_epoch != self.field_epoch {

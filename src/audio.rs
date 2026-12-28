@@ -276,14 +276,19 @@ struct Voice {
 pub struct Player {
     voices: [Option<Voice>; 2],
     mixer: Option<MixerSession>,
+    failed_open: Option<std::time::Instant>,
     cache: Option<(String, u8, Vec<u8>)>,
 }
 impl Player {
     pub fn mixer(&mut self, active: bool) {
         if !active {
             self.mixer = None;
-        } else if self.mixer.is_none() {
+            self.failed_open = None;
+        } else if self.mixer.is_none()
+            && self.failed_open.is_none_or(|t| t.elapsed().as_secs() >= 5)
+        {
             self.mixer = MixerSession::open();
+            self.failed_open = self.mixer.is_none().then(std::time::Instant::now);
         }
     }
     pub fn language(&mut self, dir: &Path, s: &Settings, lang: &str) -> io::Result<()> {

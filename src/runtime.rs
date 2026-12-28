@@ -101,6 +101,52 @@ unsafe fn post(msg: u32, w: usize, l: isize) {
         PostMessageW(h, msg, w, l);
     }
 }
+static PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn event_bit(id: u32) -> u32 {
+    match id {
+        FOREGROUND => 1,
+        FIELD_CHANGED => 2,
+        TEXT_CHANGED => 4,
+        _ => 0,
+    }
+}
+#[cfg(feature = "flags")]
+fn interval(active: bool, visible: bool, animated: bool, busy: bool) -> u32 {
+    if animated || busy || (visible && active) {
+        32
+    } else if active {
+        65
+    } else {
+        120
+    }
+}
+#[cfg(all(test, feature = "flags"))]
+#[test]
+fn idle_and_event_bursts() {
+    assert_eq!(interval(false, true, false, false), 120);
+    assert_eq!(interval(true, false, false, false), 65);
+    for (a, v, p, b) in [
+        (true, true, false, false),
+        (false, false, true, false),
+        (false, false, false, true),
+    ] {
+        assert_eq!(interval(a, v, p, b), 32);
+    }
+    let mask = std::sync::atomic::AtomicU32::new(0);
+    for _ in 0..2 {
+        let mut count = 0;
+        for _ in 0..1000 {
+            for id in [FOREGROUND, FIELD_CHANGED, TEXT_CHANGED] {
+                let bit = event_bit(id);
+                if mask.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(count, 3);
+        mask.store(0, Ordering::Release);
+    }
+}
 unsafe extern "system" fn event(
     _: HWINEVENTHOOK,
     kind: u32,
@@ -110,17 +156,20 @@ unsafe extern "system" fn event(
     _: u32,
     _: u32,
 ) {
-    post(
-        if kind == EVENT_SYSTEM_FOREGROUND {
-            FOREGROUND
-        } else if kind == EVENT_OBJECT_FOCUS {
-            FIELD_CHANGED
-        } else {
-            TEXT_CHANGED
-        },
-        0,
-        0,
-    );
+    let id = if kind == EVENT_SYSTEM_FOREGROUND {
+        FOREGROUND
+    } else if kind == EVENT_OBJECT_FOCUS {
+        FIELD_CHANGED
+    } else {
+        TEXT_CHANGED
+    };
+    let bit = event_bit(id);
+    if PENDING.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+        let h = OWNER.load(Ordering::Acquire);
+        if h.is_null() || PostMessageW(h, id, 0, 0) == 0 {
+            PENDING.fetch_and(!bit, Ordering::Release);
+        }
+    }
 }
 // Modal loops dispatch owner messages directly. Replay only idempotent,
 // payload-free commands after returning to the outer loop.
@@ -308,6 +357,7 @@ struct App {
     values: HWINEVENTHOOK,
     field_hook: HWINEVENTHOOK,
     win: HWND,
+    iconic: bool,
     pid: u32,
     tid: u32,
     paused: bool,
@@ -389,6 +439,7 @@ impl App {
         #[cfg(feature = "flags")]
         self.flags.cancel_pulse();
         self.win = win;
+        self.iconic = IsIconic(win) != 0;
         self.pid = 0;
         self.tid = GetWindowThreadProcessId(win, &mut self.pid);
         let path = if (self.s.game && !self.s.games.is_empty())
@@ -413,7 +464,7 @@ impl App {
             UnhookWinEvent(self.field_hook);
             self.field_hook = null_mut();
         }
-        let pause = self.s.game && IsIconic(win) == 0 && input::listed(&self.s.games, &path);
+        let pause = self.s.game && !self.iconic && input::listed(&self.s.games, &path);
         #[cfg(feature = "flags")]
         self.player.mixer(!pause && self.s.enabled && self.s.sound);
         if pause != self.paused {
@@ -527,17 +578,29 @@ impl App {
         let preview = self
             .preview
             .is_some_and(|t| t.elapsed() < Duration::from_millis(900));
+        if !preview {
+            self.preview = None;
+        }
         let p = if visible && (preview || (self.s.mode == 0 && c.hCursor == self.ibeam)) {
             Some(c.ptScreenPos)
         } else {
             at
         };
         self.flags.display(p, &self.s);
-        self.timer(if p.is_some() || self.input.allowed || self.s.mode != 0 {
-            32
-        } else {
-            65
-        });
+        let mut li = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        let active = GetLastInputInfo(&mut li) == 0
+            || windows_sys::Win32::System::SystemInformation::GetTickCount()
+                .wrapping_sub(li.dwTime)
+                < 2500;
+        self.timer(interval(
+            active,
+            p.is_some(),
+            preview || self.flags.pulsing(),
+            self.input.waiting(),
+        ));
     }
     #[cfg(feature = "flags")]
     unsafe fn menu(&self) {
@@ -653,16 +716,32 @@ impl App {
                 break;
             }
             if msg.hwnd == self.h {
+                let bit = event_bit(msg.message);
+                if bit != 0 {
+                    PENDING.fetch_and(!bit, Ordering::AcqRel);
+                }
                 match msg.message {
                     WM_TIMER if msg.wParam == 1 => self.tick(),
                     #[cfg(feature = "gui")]
                     WM_TIMER if msg.wParam == 2 => self.flush(),
                     FOREGROUND => {
-                        self.select(GetForegroundWindow());
+                        let win = GetForegroundWindow();
+                        if win != self.win
+                            || self.iconic != (IsIconic(win) != 0)
+                            || self.tid == 0
+                            || (!self.paused && self.interval == 0)
+                        {
+                            self.select(win);
+                        }
                         self.tick();
                     }
                     #[cfg(feature = "flags")]
-                    FIELD_CHANGED => self.input.focus_event(Instant::now()),
+                    FIELD_CHANGED => {
+                        self.input.focus_event(Instant::now());
+                        if !self.paused && self.s.enabled && self.interval > 32 {
+                            self.timer(32);
+                        }
+                    }
                     #[cfg(feature = "words")]
                     TEXT_CHANGED => self.input.dirty(),
                     #[cfg(feature = "flags")]
@@ -766,6 +845,7 @@ impl Drop for App {
             }
             OWNER.store(null_mut(), Ordering::Release);
             DEFERRED.store(0, Ordering::Release);
+            PENDING.store(0, Ordering::Release);
         }
     }
 }
@@ -920,6 +1000,7 @@ unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
         pid: 0,
         tid: 0,
         paused: false,
+        iconic: false,
         #[cfg(feature = "flags")]
         layout: 0,
         #[cfg(feature = "flags")]
