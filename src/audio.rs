@@ -26,24 +26,49 @@ fn soft() -> Vec<u8> {
     wav[4..8].copy_from_slice(&size.to_le_bytes());
     wav
 }
-fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
+struct Pcm {
+    data: std::ops::Range<usize>,
+    width: usize,
+    channels: usize,
+    rate: usize,
+}
+fn pcm(wav: &[u8]) -> Option<Pcm> {
     if wav.get(..4)? != b"RIFF" || wav.get(8..12)? != b"WAVE" {
         return None;
     }
-    let mut pos = 12;
-    let mut width = 0;
-    while pos + 8 <= wav.len() {
+    let limit = (u32::from_le_bytes(wav[4..8].try_into().ok()?) as usize).checked_add(8)?;
+    let wav = wav.get(..limit)?;
+    let mut pos = 12usize;
+    let mut format = None;
+    let mut data = None;
+    while pos < limit {
+        if limit - pos < 8 {
+            return None;
+        }
         let size = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().ok()?) as usize;
         let start = pos + 8;
-        let end = start + size;
+        let end = start.checked_add(size)?;
         if end > wav.len() {
             return None;
         }
         match &wav[pos..pos + 4] {
-            b"fmt " if size >= 16 => {
+            b"fmt " => {
+                if format.is_some() || size < 16 || size == 17 {
+                    return None;
+                }
                 let f = &wav[start..end];
+                let extra = if size >= 18 {
+                    u16::from_le_bytes([f[16], f[17]]) as usize
+                } else {
+                    0
+                };
+                if 18 + extra > size && size != 16 {
+                    return None;
+                }
                 if f[..2] != [1, 0]
-                    && !(f[..2] == [254, 255] && size >= 40 && f[24..28] == [1, 0, 0, 0])
+                    && !(f[..2] == [254, 255]
+                        && extra >= 22
+                        && f[24..40] == [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113])
                 {
                     return None;
                 }
@@ -51,41 +76,71 @@ fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
                 if !matches!(bits, 8 | 16 | 24 | 32) {
                     return None;
                 }
-                width = bits as usize / 8;
+                let width = bits as usize / 8;
+                let channels = u16::from_le_bytes([f[2], f[3]]) as usize;
+                let rate = u32::from_le_bytes(f[4..8].try_into().ok()?);
+                let align = u16::from_le_bytes([f[12], f[13]]);
+                if rate == 0
+                    || channels == 0
+                    || align as usize != channels * width
+                    || rate.checked_mul(align as u32)?
+                        != u32::from_le_bytes(f[8..12].try_into().ok()?)
+                {
+                    return None;
+                }
+                format = Some((width, channels, rate as usize));
             }
-            b"data" if width != 0 && size >= width => {
-                if volume == 100 {
-                    return Some(());
-                }
-                if width == 2 {
-                    for sample in wav[start..end].as_chunks_mut::<2>().0 {
-                        let value = i16::from_le_bytes(*sample) as i32;
-                        *sample = ((value * i32::from(volume) / 100) as i16).to_le_bytes();
-                    }
-                    return Some(());
-                }
-                for sample in wav[start..end].chunks_exact_mut(width) {
-                    if width == 1 {
-                        sample[0] = (128 + (sample[0] as i32 - 128) * volume as i32 / 100) as u8;
-                        continue;
-                    }
-                    let mut n = if sample[width - 1] & 128 != 0 {
-                        -1i64
-                    } else {
-                        0
-                    };
-                    for &c in sample.iter().rev() {
-                        n = (n << 8) | c as i64;
-                    }
-                    sample.copy_from_slice(&(n * volume as i64 / 100).to_le_bytes()[..width]);
-                }
-                return Some(());
-            }
+            b"data" if format.is_none() || data.is_some() => return None,
+            b"data" => data = Some(start..end),
             _ => {}
         }
-        pos = end + (size & 1);
+        pos = if end == limit {
+            end
+        } else {
+            end.checked_add(size & 1)?
+        };
     }
-    None
+    let (width, channels, rate) = format?;
+    let data = data?;
+    if data.is_empty() || !data.len().is_multiple_of(width * channels) {
+        return None;
+    }
+    Some(Pcm {
+        data,
+        width,
+        channels,
+        rate,
+    })
+}
+fn scale(wav: &mut [u8], volume: u8) -> Option<()> {
+    let Pcm { width, data, .. } = pcm(wav)?;
+    let (start, end) = (data.start, data.end);
+    if volume == 100 {
+        return Some(());
+    }
+    if width == 2 {
+        for sample in wav[start..end].as_chunks_mut::<2>().0 {
+            let value = i16::from_le_bytes(*sample) as i32;
+            *sample = ((value * i32::from(volume) / 100) as i16).to_le_bytes();
+        }
+        return Some(());
+    }
+    for sample in wav[start..end].chunks_exact_mut(width) {
+        if width == 1 {
+            sample[0] = (128 + (sample[0] as i32 - 128) * volume as i32 / 100) as u8;
+            continue;
+        }
+        let mut n = if sample[width - 1] & 128 != 0 {
+            -1i64
+        } else {
+            0
+        };
+        for &c in sample.iter().rev() {
+            n = (n << 8) | c as i64;
+        }
+        sample.copy_from_slice(&(n * volume as i64 / 100).to_le_bytes()[..width]);
+    }
+    Some(())
 }
 fn load(dir: &Path, tone: &str, volume: u8) -> io::Result<Vec<u8>> {
     let mut wav = if tone.is_empty() {
@@ -145,21 +200,23 @@ impl Drop for MixerSession {
 // Short mono PCM cues: overlap similar waveform segments at their native
 // sample rate. Bound the work on the event thread and leave other WAVs intact.
 fn tempo(wav: &mut Vec<u8>, speed: u8) {
-    if speed == 100
-        || wav.len() < 44
-        || &wav[12..24] != b"fmt \x10\0\0\0\x01\0\x01\0"
-        || &wav[32..40] != b"\x02\0\x10\0data"
-        || !wav.len().is_multiple_of(2)
-        || u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize != wav.len() - 44
-    {
+    if speed == 100 || !(50..=200).contains(&speed) {
         return;
     }
-    let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as usize;
-    let count = (wav.len() - 44) / 2;
+    let Some(Pcm {
+        data,
+        width: 2,
+        channels: 1,
+        rate,
+    }) = pcm(wav)
+    else {
+        return;
+    };
+    let count = data.len() / 2;
     if !(8000..=48000).contains(&rate) || !(rate / 10..=rate * 3).contains(&count) {
         return;
     }
-    let x: Vec<f32> = wav[44..]
+    let x: Vec<f32> = wav[data]
         .as_chunks::<2>()
         .0
         .iter()
@@ -199,7 +256,11 @@ fn tempo(wav: &mut Vec<u8>, speed: u8) {
         }
         y[pos + n..pos + size].copy_from_slice(&x[src + n..src + size]);
     }
-    wav.truncate(44);
+    wav.clear();
+    wav.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend((rate as u32).to_le_bytes());
+    wav.extend((rate as u32 * 2).to_le_bytes());
+    wav.extend_from_slice(b"\x02\0\x10\0data\0\0\0\0");
     wav.reserve(len * 2);
     for v in y {
         wav.extend_from_slice(&(v.round() as i16).to_le_bytes());
@@ -242,15 +303,16 @@ impl Player {
             _ => return Err(error("Нет голосовой записи")),
         };
         self.stop();
-        let meta = fs::metadata(dir.join("Sounds").join(file))?;
         if s.volume == 0 {
             return Ok(());
         }
+        let meta = fs::metadata(dir.join("Sounds").join(file))?;
         let stamp = (meta.modified()?, meta.len(), s.volume, s.voice_speed);
         let slot = &mut self.voices[index];
         if !slot.as_ref().is_some_and(|v| v.stamp == stamp) {
-            let mut bytes = load(dir, file, s.volume)?;
+            let mut bytes = load(dir, file, 100)?;
             tempo(&mut bytes, s.voice_speed);
+            scale(&mut bytes, s.volume).ok_or_else(|| error("Некорректный голосовой WAV"))?;
             *slot = Some(Voice { stamp, bytes });
         }
         Self::output(&slot.as_ref().unwrap().bytes, preview)
@@ -305,6 +367,47 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+#[test]
+fn riff_bounds_and_pcm_guid() {
+    let mut w = soft();
+    for at in [4, 16, 40] {
+        let mut bad = w.clone();
+        bad[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(pcm(&bad).is_none());
+    }
+    w[16] = 40;
+    w[20] = 254;
+    w[21] = 255;
+    w.splice(
+        36..36,
+        [
+            22, 0, 16, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113,
+        ],
+    );
+    let len = w.len() as u32 - 8;
+    w[4..8].copy_from_slice(&len.to_le_bytes());
+    assert!(pcm(&w).is_some());
+    w[59] ^= 1;
+    assert!(pcm(&w).is_none());
+}
+#[test]
+fn metadata_voice() {
+    let mut w = soft();
+    w.splice(12..12, *b"JUNK\x01\0\0\0x\0");
+    w.extend_from_slice(b"LIST\x04\0\0\0INFO");
+    let len = w.len() as u32 - 8;
+    w[4..8].copy_from_slice(&len.to_le_bytes());
+    tempo(&mut w, 110);
+    let mut plain = soft();
+    tempo(&mut plain, 110);
+    assert_eq!(w, plain);
+    assert!(w.len() < soft().len());
+    for vol in [100, 5] {
+        scale(&mut w, vol).unwrap();
+        scale(&mut plain, vol).unwrap();
+        assert_eq!(w, plain);
     }
 }
 #[test]
