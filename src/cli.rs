@@ -378,7 +378,7 @@ fn help() {
     );
     println!("{NAME} v{}\nstart | run | stop | status | reload | show | enable on/off\ngame on/off | games add/remove EXE | startup on/off\nhotkeys | advanced | registry toggle/response | delay [0..2000]",env!("LAYOUTFLAG_VERSION"));
     #[cfg(feature = "flags")]
-    println!("mode 0..3 | gap 0..120 | flip on/off | preview | sound on/off | volume 0..100 | voice-speed 50..200 | tone soft/system/FILE.wav | play [ru|en]");
+    println!("mode 0..3 | gap 0..120 | flip on/off | preview | sound on/off | volume 0..100 | voice-speed 50..200 | tone soft/system/FILE.wav | play [LANG]");
     #[cfg(feature = "words")]
     println!("replace on/off | apps add/remove EXE | search on/off | words [init] | put KEY VALUE | edit OLD NEW VALUE | delete KEY");
 }
@@ -581,7 +581,7 @@ fn dispatch(a: &[&str]) -> io::Result<()> {
             }
         };
     }
-    let readonly = matches!(a, ["words"] | ["play"] | ["play", "ru" | "en"]);
+    let readonly = matches!(a, ["words"] | ["play"] | ["play", _]);
     let guard = if readonly {
         None
     } else {
@@ -619,7 +619,7 @@ fn dispatch(a: &[&str]) -> io::Result<()> {
         #[cfg(feature = "flags")]
         ["voice-speed", v] => s.voice_speed = voice_speed(v)?,
         #[cfg(feature = "flags")]
-        ["play", lang @ ("ru" | "en")] => {
+        ["play", lang] => {
             return audio::Player::default().preview_voice(dir, &s, lang);
         }
         #[cfg(feature = "flags")]

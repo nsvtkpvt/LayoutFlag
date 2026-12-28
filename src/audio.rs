@@ -235,19 +235,32 @@ fn tempo(wav: &mut Vec<u8>, speed: u8) {
         let center = (pos * speed / 100).min(count - size);
         let mut best = f32::NEG_INFINITY;
         let mut src = center;
-        for j in center.saturating_sub(radius)..=(center + radius).min(count - size) {
-            let (mut energy, mut cross) = (1.0, 0.0);
+        // Evaluate eight adjacent candidates together, keeping summation
+        // order and the full set of offsets unchanged for each candidate.
+        let last = (center + radius).min(count - size);
+        for base in (center.saturating_sub(radius)..=last).step_by(8) {
+            let lanes = (last - base + 1).min(8);
+            let mut energies = [1.0; 8];
+            let mut crosses = [0.0; 8];
+            let offset = (base + 8).saturating_sub(count - n + 1);
             for k in (0..n).step_by((rate / 6000).max(1)) {
                 let a = y[pos + k];
-                let b = x[j + k];
-                energy += a * a + b * b;
-                cross += a * b;
+                let chunk = &x[base - offset + k..][..8];
+                for i in 0..8 {
+                    let b = chunk[i];
+                    energies[i] += a * a + b * b;
+                    crosses[i] += a * b;
+                }
             }
-            let score =
-                2. * cross / energy - 0.04 * (j.abs_diff(center) as f32 / radius as f32).powi(2);
-            if score > best {
-                best = score;
-                src = j;
+            for lane in 0..lanes {
+                let j = base + lane;
+                let (energy, cross) = (energies[lane + offset], crosses[lane + offset]);
+                let score = 2. * cross / energy
+                    - 0.04 * (j.abs_diff(center) as f32 / radius as f32).powi(2);
+                if score > best {
+                    best = score;
+                    src = j;
+                }
             }
         }
         for k in 0..n {
@@ -275,15 +288,29 @@ struct Voice {
     original: Vec<u8>,
     bytes: Vec<u8>,
 }
-const FILES: [&str; 2] = ["ru.wav", "en.wav"];
+const SLOTS: usize = 4;
+fn language_file(lang: &str) -> io::Result<String> {
+    if !(2..=3).contains(&lang.len())
+        || !lang.bytes().all(|c| c.is_ascii_alphabetic())
+        || matches!(
+            lang.to_ascii_lowercase().as_str(),
+            "con" | "prn" | "aux" | "nul"
+        )
+    {
+        return Err(error("Недопустимый код языка"));
+    }
+    Ok(format!("{}.wav", lang.to_ascii_lowercase()))
+}
 fn stamp(dir: &Path, file: &str) -> io::Result<(std::time::SystemTime, u64)> {
     let m = dir.join("Sounds").join(file).metadata()?;
     Ok((m.modified()?, m.len()))
 }
 #[derive(Default)]
 pub struct Player {
-    voices: [Option<Voice>; 2],
-    checked: [Option<std::time::Instant>; 2],
+    files: [String; SLOTS],
+    voices: [Option<Voice>; SLOTS],
+    checked: [Option<std::time::Instant>; SLOTS],
+    next: usize,
     mixer: Option<MixerSession>,
     failed_open: Option<std::time::Instant>,
     cache: Option<(String, u8, Vec<u8>)>,
@@ -292,8 +319,8 @@ impl Player {
     pub fn reload(&mut self, dir: &Path) {
         self.stop();
         self.cache = None;
-        self.checked = [None; 2];
-        for (slot, file) in self.voices.iter_mut().zip(FILES) {
+        self.checked = [None; SLOTS];
+        for (slot, file) in self.voices.iter_mut().zip(&self.files) {
             if slot
                 .as_ref()
                 .is_some_and(|v| Some(v.stamp) != stamp(dir, file).ok())
@@ -324,19 +351,30 @@ impl Player {
         self.voice(dir, s, lang, true)
     }
     fn voice(&mut self, dir: &Path, s: &Settings, lang: &str, preview: bool) -> io::Result<()> {
-        let index = match lang {
-            "ru" => 0,
-            "en" => 1,
-            _ => return Err(error("Нет голосовой записи")),
-        };
         self.stop();
         if s.volume == 0 {
             return Ok(());
         }
+        let index = self.slot(lang)?;
         Self::output(self.prepare(dir, s, index)?, preview)
     }
+    fn slot(&mut self, lang: &str) -> io::Result<usize> {
+        if let Some(i) = self.files.iter().position(|f| {
+            f.strip_suffix(".wav")
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(lang))
+        }) {
+            return Ok(i);
+        }
+        let file = language_file(lang)?;
+        let i = self.next;
+        self.next = (i + 1) % SLOTS;
+        self.files[i] = file;
+        self.checked[i] = None;
+        self.voices[i] = None;
+        Ok(i)
+    }
     fn prepare(&mut self, dir: &Path, s: &Settings, index: usize) -> io::Result<&[u8]> {
-        let file = FILES[index];
+        let file = &self.files[index];
         let slot = &mut self.voices[index];
         if self.checked[index].is_none_or(|t| t.elapsed().as_secs() >= 2)
             || slot.as_ref().is_some_and(|v| v.speed != s.voice_speed)
@@ -423,11 +461,26 @@ impl Drop for Player {
     }
 }
 #[test]
+fn language_slots() {
+    let mut p = Player::default();
+    for bad in [
+        "", "a", "../", "a.b", "a/b", "a\\b", "con", "NUL", "123", "enUS", "ру",
+    ] {
+        assert!(p.slot(bad).is_err());
+    }
+    for lang in ["ru", "en", "de", "uk", "fra"] {
+        p.slot(lang).unwrap();
+    }
+    assert_eq!(p.files, ["fra.wav", "en.wav", "de.wav", "uk.wav"]);
+    assert_eq!(p.slot("DE").unwrap(), 2);
+}
+#[test]
 fn reload_preserves_voice_and_session() {
     let dir = std::path::PathBuf::from(format!("target/voice-cache-{}", std::process::id()));
     fs::create_dir_all(dir.join("Sounds")).unwrap();
     let file = dir.join("Sounds/ru.wav");
     let mut p = Player::default();
+    assert_eq!(p.slot("ru").unwrap(), 0);
     let mut s = Settings::default();
     s.voice_speed = 110;
     assert!(p.prepare(&dir, &s, 0).is_err());

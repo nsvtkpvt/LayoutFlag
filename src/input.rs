@@ -509,6 +509,7 @@ unsafe fn search(
         && at_end(a, &raw)?
         && !a.CurrentIsPassword()?.as_bool()
         && !vp.CurrentIsReadOnly()?.as_bool()
+        && a.CurrentHasKeyboardFocus()?.as_bool()
         && api.CompareElements(a, &api.GetFocusedElement()?)?.as_bool()
         && vp.CurrentValue()? == raw
         && j.active(g)
@@ -625,10 +626,17 @@ unsafe fn field(
     a: &IUIAutomationElement,
     mode: usize,
     ty: UIA_CONTROLTYPE_ID,
+    fresh: bool,
 ) -> Option<(Field, bool)> {
     let extended = extended_field(ty);
     if (!extended && ty != UIA_EditControlTypeId && ty != UIA_DocumentControlTypeId)
-        || !a.CurrentIsEnabled().ok()?.as_bool()
+        || !(if fresh {
+            a.CachedIsEnabled().or_else(|_| a.CurrentIsEnabled())
+        } else {
+            a.CurrentIsEnabled()
+        })
+        .ok()?
+        .as_bool()
     {
         return None;
     }
@@ -643,7 +651,13 @@ unsafe fn field(
             return None;
         }
     }
-    let r = a.CurrentBoundingRectangle().ok()?;
+    let r = if fresh {
+        a.CachedBoundingRectangle()
+            .or_else(|_| a.CurrentBoundingRectangle())
+    } else {
+        a.CurrentBoundingRectangle()
+    }
+    .ok()?;
     let rect = RECT {
         left: r.left,
         top: r.top,
@@ -820,7 +834,7 @@ unsafe fn suggestion_field(
             && expanded.is_some()
             && ui.CompareElements(&node, combo).ok()?.as_bool()
         {
-            return field(combo, j.mode, ty).map(|(f, _)| f);
+            return field(combo, j.mode, ty, false).map(|(f, _)| f);
         }
         if let Some(controls) = &targets {
             if [
@@ -839,7 +853,7 @@ unsafe fn suggestion_field(
                         .as_bool()
                         && !node.CurrentIsOffscreen().ok()?.as_bool()
                     {
-                        return field(combo, j.mode, ty).map(|(f, _)| f);
+                        return field(combo, j.mode, ty, false).map(|(f, _)| f);
                     }
                 }
             }
@@ -859,7 +873,40 @@ fn suggestions_require_same_window_and_list_item() {
     assert!(!suggestion_candidate(UIA_DocumentControlTypeId, 7, 7));
     assert!(!suggestion_candidate(UIA_ButtonControlTypeId, 7, 7));
 }
+unsafe fn focus_cache(ui: &IUIAutomation) -> windows::core::Result<IUIAutomationCacheRequest> {
+    let request = ui.CreateCacheRequest()?;
+    for property in [
+        UIA_ProcessIdPropertyId,
+        UIA_HasKeyboardFocusPropertyId,
+        UIA_IsPasswordPropertyId,
+        UIA_ControlTypePropertyId,
+        UIA_IsEnabledPropertyId,
+        UIA_BoundingRectanglePropertyId,
+        UIA_IsValuePatternAvailablePropertyId,
+        UIA_ValueIsReadOnlyPropertyId,
+        UIA_ControllerForPropertyId,
+        #[cfg(feature = "words")]
+        UIA_ClassNamePropertyId,
+        #[cfg(feature = "words")]
+        UIA_AutomationIdPropertyId,
+    ] {
+        request.AddProperty(property)?;
+    }
+    Ok(request)
+}
+unsafe fn focused(
+    ui: &IUIAutomation,
+    cache: Option<&IUIAutomationCacheRequest>,
+) -> windows::core::Result<IUIAutomationElement> {
+    if let Some(req) = cache {
+        if let Ok(a) = ui.GetFocusedElementBuildCache(req) {
+            return Ok(a);
+        }
+    }
+    ui.GetFocusedElement()
+}
 unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<AtomicUsize>) {
+    let mut cache = None;
     let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
     let mut api: Option<IUIAutomation> = None;
     let mut retry = Instant::now();
@@ -903,11 +950,12 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
             if j.mode != 0 || (j.search && j.replace) {
                 if ok && api.is_none() && Instant::now() >= retry {
                     api = automation().ok();
+                    cache = api.as_ref().and_then(|ui| focus_cache(ui).ok());
                     retry = Instant::now() + Duration::from_secs(5);
                 }
                 if let Some(ui) = &api {
-                    if let Ok(a) = ui.GetFocusedElement() {
-                        let process = a.CurrentProcessId().ok();
+                    if let Ok(a) = focused(ui, cache.as_ref()) {
+                        let process = a.CachedProcessId().or_else(|_| a.CurrentProcessId()).ok();
                         #[cfg(feature = "flags")]
                         if process.is_some_and(|p| p != j.pid as i32) {
                             combo = None;
@@ -915,21 +963,34 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                         }
                         if j.active(&gen)
                             && process == Some(j.pid as i32)
-                            && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
+                            && a.CachedHasKeyboardFocus()
+                                .or_else(|_| a.CurrentHasKeyboardFocus())
+                                .is_ok_and(|v| v.as_bool())
                         {
                             #[cfg(feature = "words")]
-                            if j.replace && j.search {
+                            if j.replace
+                                && j.search
+                                && a.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
+                            {
                                 let _ = search(&j, &gen, &mut history, ui, &a);
                             }
                             #[cfg(feature = "flags")]
-                            if j.mode != 0 && !a.CurrentIsPassword().is_ok_and(|v| !v.as_bool()) {
+                            if j.mode != 0
+                                && !a
+                                    .CachedIsPassword()
+                                    .or_else(|_| a.CurrentIsPassword())
+                                    .is_ok_and(|v| !v.as_bool())
+                            {
                                 transient = false;
                                 combo = None;
                             } else if j.mode != 0 {
-                                let ty = a.CurrentControlType().ok();
+                                let ty = a
+                                    .CachedControlType()
+                                    .or_else(|_| a.CurrentControlType())
+                                    .ok();
                                 transient = ty.is_none();
                                 if let Some((mut f, missing_geometry)) =
-                                    ty.and_then(|t| field(&a, j.mode, t))
+                                    ty.and_then(|t| field(&a, j.mode, t, true))
                                 {
                                     if missing_geometry {
                                         if let Some((
@@ -967,7 +1028,8 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                                     let can_suggest = ty == Some(UIA_ComboBoxControlTypeId)
                                         || ((ty == Some(UIA_EditControlTypeId)
                                             || ty == Some(UIA_GroupControlTypeId))
-                                            && a.CurrentControllerFor()
+                                            && a.CachedControllerFor()
+                                                .or_else(|_| a.CurrentControllerFor())
                                                 .and_then(|v| v.Length())
                                                 .is_ok_and(|n| n > 0));
                                     if j.active(&gen)
@@ -1031,6 +1093,7 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
     drop(previous);
     #[cfg(feature = "flags")]
     drop(combo);
+    drop(cache);
     drop(api);
     if ok {
         CoUninitialize();
@@ -1550,20 +1613,24 @@ mod caret_tests {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
             let ui = automation().unwrap();
+            let cache = focus_cache(&ui).unwrap();
             let mut times = Vec::new();
             let mut misses = 0;
             for _ in 0..100 {
                 let start = Instant::now();
-                if let Ok(a) = ui.GetFocusedElement() {
-                    let _ = a.CurrentProcessId();
-                    let _ = a.CurrentHasKeyboardFocus();
-                    let _ = a.CurrentControlType();
+                if let Ok(a) = focused(&ui, Some(&cache)) {
+                    let _ = a.CachedProcessId().or_else(|_| a.CurrentProcessId());
+                    let _ = a
+                        .CachedHasKeyboardFocus()
+                        .or_else(|_| a.CurrentHasKeyboardFocus());
+                    let _ = a.CachedControlType().or_else(|_| a.CurrentControlType());
                     times.push(start.elapsed().as_micros());
                 } else {
                     misses += 1;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            drop(cache);
             drop(ui);
             CoUninitialize();
             times.sort_unstable();
