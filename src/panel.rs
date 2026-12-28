@@ -478,10 +478,11 @@ impl App {
         self.dirty = false;
         self.deferred_error = false;
         self.s = loaded;
+        self.flags.reload(&self.dir);
         if !self.h.is_null() {
             self.tray(false);
         }
-        self.player = Default::default();
+        self.player.reload(&self.dir);
         self.sync_controls();
         self.grid();
         Ok(())

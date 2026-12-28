@@ -42,21 +42,41 @@ fn png(path: &Path) -> Option<Vec<u32>> {
     let info = reader.next_frame(&mut data).ok()?;
     let w = info.width as usize;
     let h = info.height as usize;
-    let n = info.color_type.samples();
+    match info.color_type.samples() {
+        1 => reduce::<1>(&data, w, h),
+        2 => reduce::<2>(&data, w, h),
+        3 => reduce::<3>(&data, w, h),
+        4 => reduce::<4>(&data, w, h),
+        _ => None,
+    }
+}
+fn reduce<const N: usize>(data: &[u8], w: usize, h: usize) -> Option<Vec<u32>> {
+    let data = data.as_chunks::<N>().0;
     let mut out = Vec::with_capacity(384);
     for y in 0..16 {
         for x in 0..24 {
-            let i = (y * h / 16 * w + x * w / 24) * n;
-            let p = data.get(i..i + n)?;
-            let (r, g, b, a) = match p {
-                [v] => (*v, *v, *v, 255),
-                [v, a] => (*v, *v, *v, *a),
-                [r, g, b] => (*r, *g, *b, 255),
-                [r, g, b, a] => (*r, *g, *b, *a),
-                _ => return None,
-            };
-            let flatten = |c: u8| 255 - (255 - c as u32) * a as u32 / 255;
-            out.push(0xff000000 | flatten(r) << 16 | flatten(g) << 8 | flatten(b));
+            let x0 = x * w / 24;
+            let x1 = ((x + 1) * w / 24).max(x0 + 1);
+            let y0 = y * h / 16;
+            let y1 = ((y + 1) * h / 16).max(y0 + 1);
+            let mut sum = [0u64; 3];
+            for row in y0..y1 {
+                for p in data.get(row * w + x0..row * w + x1)? {
+                    let (r, g, b, a) = match p.as_slice() {
+                        [v] => (*v, *v, *v, 255),
+                        [v, a] => (*v, *v, *v, *a),
+                        [r, g, b] => (*r, *g, *b, 255),
+                        [r, g, b, a] => (*r, *g, *b, *a),
+                        _ => return None,
+                    };
+                    for (s, c) in sum.iter_mut().zip([r, g, b]) {
+                        *s += u64::from(255 - c) * u64::from(a);
+                    }
+                }
+            }
+            let denom = ((x1 - x0) * (y1 - y0)) as u64 * 255;
+            let [r, g, b] = sum.map(|s| 255 - (s / denom) as u32);
+            out.push(0xff000000 | r << 16 | g << 8 | b);
         }
     }
     Some(out)
@@ -219,11 +239,20 @@ unsafe fn icon(dir: &Path, lang: &str) -> Image {
     make_icon(&load_pixels(dir, lang))
 }
 struct CachedFlag {
+    stamp: Option<(std::time::SystemTime, u64)>,
     pixels: Vec<u32>,
     popup: Image,
     tray: Option<(u8, Image)>,
 }
 impl CachedFlag {
+    fn stamp(dir: &Path, lang: &str) -> Option<(std::time::SystemTime, u64)> {
+        let m = dir
+            .join("Flags")
+            .join(format!("{lang}.png"))
+            .metadata()
+            .ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
     unsafe fn tray_icon(&mut self, percent: u8) -> HICON {
         if percent == 0 {
             return self.popup.icon;
@@ -317,8 +346,10 @@ impl Flags {
         tray_transparency: u8,
     ) {
         let img = self.cache.entry(lang.to_string()).or_insert_with(|| {
+            let stamp = CachedFlag::stamp(dir, lang);
             let pixels = load_pixels(dir, lang);
             CachedFlag {
+                stamp,
                 popup: make_icon(&pixels),
                 pixels,
                 tray: None,
@@ -361,6 +392,20 @@ impl Flags {
             ..Default::default()
         }
     }
+    pub unsafe fn reload(&mut self, dir: &Path) {
+        self.cache.retain(|lang, img| {
+            if CachedFlag::stamp(dir, lang) == img.stamp {
+                return true;
+            }
+            if self.lang == *lang {
+                SendMessageW(self.popup, STM_SETICON, 0, 0);
+                self.frame = None;
+                self.lang.clear();
+            }
+            false
+        });
+    }
+    #[cfg(feature = "gui")]
     pub unsafe fn clear(&mut self) {
         SendMessageW(self.popup, STM_SETICON, 0, 0);
         self.frame = None;
@@ -508,6 +553,38 @@ fn profile_media_png() {
     println!("PNG us median={} p95={}", times[99], times[189]);
 }
 #[test]
+fn stripes_and_reload() {
+    let dir = std::path::PathBuf::from(format!("target/stripe-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Flags")).unwrap();
+    let file = dir.join("Flags/de.png");
+    let mut enc = png::Encoder::new(File::create(&file).unwrap(), 48, 16);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.write_header()
+        .unwrap()
+        .write_image_data(&[0, 255].repeat(384))
+        .unwrap();
+    let px = png(&file).unwrap();
+    assert_eq!(px, vec![0xff808080; 384]);
+    unsafe {
+        let mut f = Flags::new(null_mut());
+        f.cache.insert(
+            "de".into(),
+            CachedFlag {
+                stamp: CachedFlag::stamp(&dir, "de"),
+                popup: make_icon(&px),
+                pixels: px,
+                tray: None,
+            },
+        );
+        f.reload(&dir);
+        assert_eq!(f.cache.len(), 1);
+        std::fs::remove_file(file).unwrap();
+        f.reload(&dir);
+        assert!(f.cache.is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn custom_and_invalid_png() {
     let dir = std::path::PathBuf::from(format!("target/flags-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("Flags")).unwrap();
@@ -536,6 +613,7 @@ fn independent_alpha() {
         let mut flags = Flags::new(null_mut());
         let pixels = load_pixels(Path::new("target"), "ru");
         let mut img = CachedFlag {
+            stamp: None,
             popup: make_icon(&pixels),
             pixels,
             tray: None,

@@ -752,14 +752,14 @@ impl App {
                     #[cfg(not(feature = "gui"))]
                     RELOAD => {
                         self.input.reset();
-                        if let Ok(s) =
-                            crate::storage::lock(&self.dir).and_then(|_g| Settings::load(&self.dir))
+                        if let Ok(s) = crate::storage::lock(&self.dir)
+                            .and_then(|_g| self.s.refreshed(&self.dir))
                         {
                             self.s = s;
                             #[cfg(feature = "flags")]
                             {
-                                self.flags.clear();
-                                self.player = Default::default();
+                                self.flags.reload(&self.dir);
+                                self.player.reload(&self.dir);
                                 self.tray(false);
                             }
                             self.select(GetForegroundWindow());

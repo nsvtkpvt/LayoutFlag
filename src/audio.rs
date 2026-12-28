@@ -269,17 +269,39 @@ fn tempo(wav: &mut Vec<u8>, speed: u8) {
     wav[40..44].copy_from_slice(&((len * 2) as u32).to_le_bytes());
 }
 struct Voice {
-    stamp: (std::time::SystemTime, u64, u8, u8),
+    stamp: (std::time::SystemTime, u64),
+    speed: u8,
+    volume: u8,
+    original: Vec<u8>,
     bytes: Vec<u8>,
+}
+const FILES: [&str; 2] = ["ru.wav", "en.wav"];
+fn stamp(dir: &Path, file: &str) -> io::Result<(std::time::SystemTime, u64)> {
+    let m = dir.join("Sounds").join(file).metadata()?;
+    Ok((m.modified()?, m.len()))
 }
 #[derive(Default)]
 pub struct Player {
     voices: [Option<Voice>; 2],
+    checked: [Option<std::time::Instant>; 2],
     mixer: Option<MixerSession>,
     failed_open: Option<std::time::Instant>,
     cache: Option<(String, u8, Vec<u8>)>,
 }
 impl Player {
+    pub fn reload(&mut self, dir: &Path) {
+        self.stop();
+        self.cache = None;
+        self.checked = [None; 2];
+        for (slot, file) in self.voices.iter_mut().zip(FILES) {
+            if slot
+                .as_ref()
+                .is_some_and(|v| Some(v.stamp) != stamp(dir, file).ok())
+            {
+                *slot = None;
+            }
+        }
+    }
     pub fn mixer(&mut self, active: bool) {
         if !active {
             self.mixer = None;
@@ -302,25 +324,51 @@ impl Player {
         self.voice(dir, s, lang, true)
     }
     fn voice(&mut self, dir: &Path, s: &Settings, lang: &str, preview: bool) -> io::Result<()> {
-        let (index, file) = match lang {
-            "ru" => (0, "ru.wav"),
-            "en" => (1, "en.wav"),
+        let index = match lang {
+            "ru" => 0,
+            "en" => 1,
             _ => return Err(error("Нет голосовой записи")),
         };
         self.stop();
         if s.volume == 0 {
             return Ok(());
         }
-        let meta = fs::metadata(dir.join("Sounds").join(file))?;
-        let stamp = (meta.modified()?, meta.len(), s.volume, s.voice_speed);
+        Self::output(self.prepare(dir, s, index)?, preview)
+    }
+    fn prepare(&mut self, dir: &Path, s: &Settings, index: usize) -> io::Result<&[u8]> {
+        let file = FILES[index];
         let slot = &mut self.voices[index];
-        if !slot.as_ref().is_some_and(|v| v.stamp == stamp) {
-            let mut bytes = load(dir, file, 100)?;
-            tempo(&mut bytes, s.voice_speed);
-            scale(&mut bytes, s.volume).ok_or_else(|| error("Некорректный голосовой WAV"))?;
-            *slot = Some(Voice { stamp, bytes });
+        if self.checked[index].is_none_or(|t| t.elapsed().as_secs() >= 2)
+            || slot.as_ref().is_some_and(|v| v.speed != s.voice_speed)
+        {
+            self.checked[index] = Some(std::time::Instant::now());
+            let current = stamp(dir, file);
+            if !slot.as_ref().is_some_and(|v| {
+                Some(&v.stamp) == current.as_ref().ok() && v.speed == s.voice_speed
+            }) {
+                *slot = None;
+                let stamp = current?;
+                let mut original = load(dir, file, 100)?;
+                tempo(&mut original, s.voice_speed);
+                *slot = Some(Voice {
+                    stamp,
+                    speed: s.voice_speed,
+                    volume: 0,
+                    original,
+                    bytes: Vec::new(),
+                });
+            }
         }
-        Self::output(&slot.as_ref().unwrap().bytes, preview)
+        let v = slot.as_mut().ok_or_else(|| error("Нет голосовой записи"))?;
+        if s.volume == 100 {
+            return Ok(&v.original);
+        }
+        if v.volume != s.volume {
+            v.bytes.clone_from(&v.original);
+            scale(&mut v.bytes, s.volume).ok_or_else(|| error("Некорректный голосовой WAV"))?;
+            v.volume = s.volume;
+        }
+        Ok(&v.bytes)
     }
     pub fn stop(&self) {
         if self.cache.is_some() || self.voices.iter().any(Option::is_some) {
@@ -373,6 +421,34 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
     }
+}
+#[test]
+fn reload_preserves_voice_and_session() {
+    let dir = std::path::PathBuf::from(format!("target/voice-cache-{}", std::process::id()));
+    fs::create_dir_all(dir.join("Sounds")).unwrap();
+    let file = dir.join("Sounds/ru.wav");
+    let mut p = Player::default();
+    let mut s = Settings::default();
+    s.voice_speed = 110;
+    assert!(p.prepare(&dir, &s, 0).is_err());
+    fs::write(&file, soft()).unwrap();
+    assert!(p.prepare(&dir, &s, 0).is_err());
+    p.mixer(true);
+    let handle = p.mixer.as_ref().map(|m| m.0);
+    p.reload(&dir);
+    let a = p.prepare(&dir, &s, 0).unwrap().to_vec();
+    let ptr = p.voices[0].as_ref().unwrap().original.as_ptr();
+    s.volume = 5;
+    s.gap = 7;
+    p.reload(&dir);
+    assert_ne!(a, p.prepare(&dir, &s, 0).unwrap());
+    assert_eq!(ptr, p.voices[0].as_ref().unwrap().original.as_ptr());
+    assert_eq!(handle, p.mixer.as_ref().map(|m| m.0));
+    fs::write(&file, b"bad").unwrap();
+    assert!(p.prepare(&dir, &s, 0).is_ok());
+    p.reload(&dir);
+    assert!(p.prepare(&dir, &s, 0).is_err());
+    fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn riff_bounds_and_pcm_guid() {

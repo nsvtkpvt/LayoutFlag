@@ -198,13 +198,17 @@ impl Settings {
         Ok(())
     }
     pub fn load(dir: &Path) -> io::Result<Self> {
-        Self::read_settings(dir, false)
+        Self::read_settings(dir, false, None)
     }
     pub fn start(dir: &Path) -> io::Result<Self> {
         let _lock = crate::storage::lock(dir)?;
-        Self::read_settings(dir, true)
+        Self::read_settings(dir, true, None)
     }
-    fn read_settings(dir: &Path, initialize: bool) -> io::Result<Self> {
+    #[cfg(not(feature = "gui"))]
+    pub fn refreshed(&self, dir: &Path) -> io::Result<Self> {
+        Self::read_settings(dir, false, Some(self))
+    }
+    fn read_settings(dir: &Path, initialize: bool, _previous: Option<&Self>) -> io::Result<Self> {
         let mut s = Self::default();
         #[cfg(feature = "words")]
         let mut legacy = Map::new();
@@ -319,6 +323,14 @@ impl Settings {
             let result = match read(&file) {
                 Ok(Some(data)) => {
                     s.words_rev = Some(fingerprint(&data));
+                    if let Some(old) = _previous.filter(|old| {
+                        old.words_rev == s.words_rev && old.dictionary_error.is_none()
+                    }) {
+                        s.words = old.words.clone();
+                        s.lookup = old.lookup.clone();
+                        s.dictionary_error = None;
+                        return Ok(s);
+                    }
                     parse_words(&data)
                 }
                 Ok(None) if preserve => match s.dictionary_error.take() {

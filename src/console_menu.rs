@@ -47,10 +47,14 @@ fn paths(items: &mut Items, key: &'static str, label: &'static str, paths: &[Str
         ));
     }
 }
-fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
+fn screen(
+    page: Page,
+    settings: &io::Result<Settings>,
+    boot: &str,
+    _dir: &std::path::Path,
+) -> Items {
     println!("\n=== {NAME}  v{} ===", env!("LAYOUTFLAG_VERSION"));
     let mut items = Items::new();
-    let settings = Settings::load(dir);
     if page == Home {
         match owned() {
             Ok(h) if h.is_null() => {
@@ -71,7 +75,7 @@ fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
                 items.push(("Проверить экземпляр".into(), Run(&["status"])));
             }
         }
-        if let Ok(s) = &settings {
+        if let Ok(s) = settings {
             items.push((
                 if s.enabled {
                     "Приостановить функции"
@@ -179,7 +183,7 @@ fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
                 x => x,
             };
             items.push((
-                format!("Звук: {tone}"),
+                format!("Обычный сигнал: {tone}"),
                 Value("tone", "1 — мягкий, 2 — системный или имя WAV из Sounds"),
             ));
             items.push(("Прослушать обычный сигнал".into(), Run(&["play"])));
@@ -235,7 +239,7 @@ fn screen(page: Page, dir: &std::path::Path, boot: &str) -> Items {
             items.push(("Добавить запись".into(), Entry("put")));
             items.push(("Изменить запись".into(), Entry("edit")));
             items.push(("Удалить запись".into(), Entry("delete")));
-            if s.can_init_words(dir) {
+            if s.can_init_words(_dir) {
                 items.push((
                     "Создать стандартный словарь".into(),
                     Run(&["words", "init"]),
@@ -296,6 +300,11 @@ fn execute(action: Action) -> io::Result<()> {
                 return dispatch(&[op, &key]);
             }
             if op == "edit" {
+                let current = Settings::load(env::current_exe()?.parent().unwrap())?;
+                current.require_words()?;
+                if !current.words.contains_key(&key) {
+                    return Err(error("Нет записи"));
+                }
                 let new = line("Новый ключ (Enter — оставить прежний)")?
                     .ok_or_else(|| error("Отменено"))?;
                 let new = if new.is_empty() { &key } else { &new };
@@ -309,8 +318,10 @@ pub(super) fn run() -> io::Result<()> {
     let exe = env::current_exe()?;
     let boot = format!("\"{}\" start", exe.display());
     let mut page = Home;
+    let dir = exe.parent().unwrap();
+    let mut settings = Settings::load(dir);
     loop {
-        let mut items = screen(page, exe.parent().unwrap(), &boot);
+        let mut items = screen(page, &settings, &boot, dir);
         for (i, (label, _)) in items.iter().enumerate() {
             println!("  {}. {label}", i + 1);
         }
@@ -330,10 +341,13 @@ pub(super) fn run() -> io::Result<()> {
             Ok(0) => page = Home,
             Ok(n) if n <= items.len() => match items.swap_remove(n - 1).1 {
                 Open(next) => page = next,
-                action => match execute(action) {
-                    Ok(()) => println!("Готово."),
-                    Err(e) => println!("{e}"),
-                },
+                action => {
+                    match execute(action) {
+                        Ok(()) => println!("Готово."),
+                        Err(e) => println!("{e}"),
+                    }
+                    settings = Settings::load(dir);
+                }
             },
             _ => println!("Выберите номер из списка."),
         }
