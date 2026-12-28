@@ -20,7 +20,10 @@ unsafe extern "system" fn dialog(_: HWND, msg: u32, w: usize, l: isize) -> isize
         }
         WM_NOTIFY if l != 0 => {
             let header = &*(l as *const NMHDR);
-            if header.idFrom == 402 && header.code == LVN_ITEMCHANGED {
+            if header.idFrom == 402
+                && header.code == LVN_ITEMCHANGED
+                && (*(l as *const NMLISTVIEW)).uChanged & LVIF_STATE != 0
+            {
                 post(ROW, 0, 0);
             }
             return 0;
@@ -244,7 +247,7 @@ impl App {
                 }
             }
         }
-        self.tones[2..].sort();
+        self.tones[2..].sort_by_cached_key(|s| s.to_lowercase());
         if !self.tones.contains(&self.s.tone) {
             self.tones.push(self.s.tone.clone());
         }

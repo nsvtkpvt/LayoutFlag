@@ -149,6 +149,8 @@ fn invalid_ini_is_preserved() {
         fs::write(&path, &data).unwrap();
         let out = d.spawn(&["status"]).wait_with_output().unwrap();
         assert!(String::from_utf8_lossy(&out.stderr).contains(bad.split_once('=').unwrap().0));
+        let out = d.spawn(&["reload"]).wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains(bad.split_once('=').unwrap().0));
         d.run(&["enable", "off"], "", false);
         assert_eq!(d.ini(), data);
     }

@@ -215,7 +215,7 @@ fn reload(s: &Settings, required: bool) -> io::Result<()> {
         if rev == before {
             continue;
         }
-        let version = query(h, QUERY_HASH)? as u64;
+        let version = query(h, QUERY_HASH)?;
         let err = query(h, QUERY_ERR)?;
         if query(h, QUERY_REV)? != rev {
             continue;
@@ -223,7 +223,7 @@ fn reload(s: &Settings, required: bool) -> io::Result<()> {
         if owned()? != h || err == 2 {
             return Err(error("Применение настроек не подтверждено"));
         }
-        if version != s.revision() {
+        if version != s.revision() as usize {
             return Err(error("Применена другая конфигурация"));
         }
         if err != 0 {
@@ -576,7 +576,7 @@ fn dispatch(a: &[&str]) -> io::Result<()> {
         return match Settings::load(dir) {
             Ok(s) => reload(&s, true),
             Err(e) => {
-                notify(RELOAD)?;
+                let _ = notify(RELOAD);
                 Err(e)
             }
         };

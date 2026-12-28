@@ -44,7 +44,6 @@ unsafe fn gui(tid: u32) -> GUITHREADINFO {
     GetGUIThreadInfo(tid, &mut g);
     g
 }
-#[cfg(feature = "words")]
 unsafe fn send(h: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
     let mut r = 0;
     (SendMessageTimeoutW(
@@ -120,6 +119,8 @@ impl Field {
     }
 }
 struct Reply {
+    #[cfg(feature = "flags")]
+    field_epoch: usize,
     #[cfg(feature = "flags")]
     transient: bool,
     #[cfg(feature = "flags")]
@@ -951,6 +952,15 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
                                                     ui.CompareElements(&a, &old_element)
                                                         .is_ok_and(|v| v.as_bool()),
                                                 );
+                                                if f.hold_until.is_some() {
+                                                    previous = Some((
+                                                        generation,
+                                                        epoch,
+                                                        old_element,
+                                                        old,
+                                                        sampled,
+                                                    ));
+                                                }
                                             }
                                         }
                                     }
@@ -1002,6 +1012,8 @@ unsafe fn work(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Reply>, gen: Arc<Atomic
         }
         if tx
             .send(Reply {
+                #[cfg(feature = "flags")]
+                field_epoch: j.field_epoch,
                 #[cfg(feature = "flags")]
                 transient,
                 #[cfg(feature = "flags")]
@@ -1060,6 +1072,10 @@ impl Drop for Input {
 }
 impl Input {
     fn accept(&mut self, r: Reply, generation: usize) {
+        #[cfg(feature = "flags")]
+        if r.field_epoch != self.field_epoch {
+            return;
+        }
         #[cfg(feature = "flags")]
         if r.generation == generation && !r.transient && r.field.is_none() {
             self.focus = None;
@@ -1160,21 +1176,25 @@ impl Input {
             let h = info.hwndCaret;
             if !h.is_null() && h == info.hwndFocus && info.rcCaret.bottom > info.rcCaret.top {
                 let style = GetWindowLongW(h, GWL_STYLE);
-                // Style bits are class-specific. Let UIA check ambiguous custom controls.
-                if style & (ES_PASSWORD | ES_READONLY) != 0 {
-                    let mut class = [0; 96];
-                    GetClassNameW(h, class.as_mut_ptr(), 96);
-                    let name = decode(&class).to_ascii_lowercase();
-                    if name == "edit"
-                        || name.starts_with("richedit")
-                        || name.starts_with("windowsforms10.edit.")
+                let mut class = [0; 96];
+                GetClassNameW(h, class.as_mut_ptr(), 96);
+                let name = decode(&class).to_ascii_lowercase();
+                if name == "edit"
+                    || name.starts_with("richedit")
+                    || name.starts_with("windowsforms10.edit.")
+                {
+                    if style & (ES_PASSWORD | ES_READONLY) != 0
+                        || send(
+                            h,
+                            windows_sys::Win32::UI::Controls::EM_GETPASSWORDCHAR,
+                            0,
+                            0,
+                        ) != Some(0)
                     {
                         #[cfg(feature = "flags")]
                         self.field_changed();
                         return None;
                     }
-                }
-                if style & (ES_PASSWORD | ES_READONLY) == 0 {
                     let r = info.rcCaret;
                     let mut point = POINT {
                         x: r.left,
@@ -1437,6 +1457,7 @@ mod caret_tests {
         let mut i = Input::default();
         let now = Instant::now();
         let row = || Reply {
+            field_epoch: 0,
             generation: 0,
             field: Some(sample()),
             time: Instant::now(),
@@ -1445,6 +1466,9 @@ mod caret_tests {
         };
         i.focus = Some(row());
         i.focus_event(now);
+        let deadline = i.grace;
+        i.accept(row(), 0);
+        assert_eq!(deadline, i.grace);
         i.accept(
             Reply {
                 transient: true,
@@ -1468,6 +1492,7 @@ mod caret_tests {
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
         let reply = |time| Reply {
+            field_epoch: 0,
             generation: 0,
             field: Some(sample()),
             time,
@@ -1481,7 +1506,13 @@ mod caret_tests {
             assert!(i.position(1, POINT::default(), t).is_some());
             if row % 4 == 3 {
                 i.last = Some(Instant::now());
-                i.accept(reply(t), 0);
+                i.accept(
+                    Reply {
+                        field_epoch: i.field_epoch,
+                        ..reply(t)
+                    },
+                    0,
+                );
             }
         }
         i.focus_event(at(2000));
@@ -1493,6 +1524,7 @@ mod caret_tests {
         i.last = Some(now);
         i.accept(
             Reply {
+                field_epoch: i.field_epoch,
                 linked: false,
                 field: None,
                 ..reply(now)
@@ -1541,6 +1573,7 @@ mod caret_tests {
     #[test]
     fn same_window_focus_event_discards_pending_reply() {
         let reply = || Reply {
+            field_epoch: 1,
             transient: false,
             linked: false,
             generation: 0,

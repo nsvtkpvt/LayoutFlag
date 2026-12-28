@@ -122,7 +122,51 @@ unsafe extern "system" fn event(
         0,
     );
 }
+// Modal loops dispatch owner messages directly. Replay only idempotent,
+// payload-free commands after returning to the outer loop.
+const DEFERRED_IDS: &[u32] = &[
+    EXIT,
+    FOREGROUND,
+    #[cfg(not(feature = "gui"))]
+    RELOAD,
+    #[cfg(feature = "flags")]
+    RESTART,
+    #[cfg(feature = "gui")]
+    OPEN,
+    #[cfg(feature = "flags")]
+    FIELD_CHANGED,
+    #[cfg(feature = "words")]
+    TEXT_CHANGED,
+];
+static DEFERRED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn take_deferred(bits: &std::sync::atomic::AtomicU32) -> Option<u32> {
+    let mask = bits
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            v.checked_sub(1).map(|n| v & n)
+        })
+        .ok()?;
+    DEFERRED_IDS.get(mask.trailing_zeros() as usize).copied()
+}
+#[test]
+fn modal_replay() {
+    let bits = std::sync::atomic::AtomicU32::new(0);
+    for i in (0..DEFERRED_IDS.len()).rev() {
+        for _ in 0..3 {
+            bits.fetch_or(1 << i, Ordering::Release);
+        }
+    }
+    for id in DEFERRED_IDS {
+        assert_eq!(take_deferred(&bits), Some(*id));
+    }
+    assert_eq!(take_deferred(&bits), None);
+}
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
+    if let Some(i) = DEFERRED_IDS.iter().position(|&id| id == msg) {
+        if DEFERRED.fetch_or(1 << i, Ordering::Release) == 0 {
+            PostMessageW(h, WM_NULL, 0, 0);
+        }
+        return 0;
+    }
     match msg {
         #[cfg(not(feature = "gui"))]
         QUERY_REV => REV.load(Ordering::Acquire) as isize,
@@ -598,7 +642,16 @@ impl App {
         #[cfg(not(feature = "gui"))]
         applied(&self.s, false);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        loop {
+            if let Some(message) = take_deferred(&DEFERRED) {
+                msg = MSG {
+                    hwnd: self.h,
+                    message,
+                    ..Default::default()
+                };
+            } else if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                break;
+            }
             if msg.hwnd == self.h {
                 match msg.message {
                     WM_TIMER if msg.wParam == 1 => self.tick(),
@@ -712,6 +765,7 @@ impl Drop for App {
                 DestroyWindow(self.panel);
             }
             OWNER.store(null_mut(), Ordering::Release);
+            DEFERRED.store(0, Ordering::Release);
         }
     }
 }
@@ -723,6 +777,14 @@ fn same_executable(h: HWND) -> io::Result<bool> {
         let mut current = 0;
         GetWindowThreadProcessId(h, &mut current);
         Ok(current == pid && path == std::env::current_exe()?.to_string_lossy().to_lowercase())
+    }
+}
+struct InstanceLock(HANDLE);
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
     }
 }
 unsafe fn launch() -> io::Result<()> {
@@ -737,8 +799,17 @@ unsafe fn launch() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     #[cfg(feature = "gui")]
+    let _primary = InstanceLock(mutex);
+    #[cfg(feature = "gui")]
     if GetLastError() == ERROR_ALREADY_EXISTS {
-        let h = FindWindowW(class.as_ptr(), null());
+        let mut h = FindWindowW(class.as_ptr(), null());
+        for _ in 0..20 {
+            if !h.is_null() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            h = FindWindowW(class.as_ptr(), null());
+        }
         if !h.is_null() && same_executable(h)? {
             PostMessageW(h, OPEN, 0, 0);
         } else {
@@ -747,13 +818,13 @@ unsafe fn launch() -> io::Result<()> {
                 "Уже запущена другая копия LayoutFlag. Закройте её перед запуском этой версии.",
             );
         }
-        CloseHandle(mutex);
         return Ok(());
     }
     #[cfg(not(feature = "gui"))]
     if !FindWindowW(wide("LayoutFlag.Rust.Window").as_ptr(), null()).is_null() {
         return Err(error("Закройте LayoutFlag через трей"));
     }
+    let mut locks = Vec::with_capacity(2);
     for (enabled, name) in [
         (cfg!(feature = "flags"), "Local\\LayoutFlag.Flags"),
         (cfg!(feature = "words"), "Local\\LayoutFlag.Words"),
@@ -764,7 +835,9 @@ unsafe fn launch() -> io::Result<()> {
             if lock.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            if GetLastError() == ERROR_ALREADY_EXISTS {
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            locks.push(InstanceLock(lock));
+            if exists {
                 return Err(error("Компонент уже запущен"));
             }
         }
@@ -775,10 +848,7 @@ unsafe fn launch() -> io::Result<()> {
         std::fs::create_dir_all(dir.join(sub))?;
     }
     let s = Settings::start(&dir)?;
-    let result = run_instance(dir, s, &class);
-    #[cfg(feature = "gui")]
-    CloseHandle(mutex);
-    result
+    run_instance(dir, s, &class)
 }
 unsafe fn run_instance(dir: PathBuf, s: Settings, class: &[u16]) -> io::Result<()> {
     let instance = GetModuleHandleW(null());
