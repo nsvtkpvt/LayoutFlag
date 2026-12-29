@@ -36,7 +36,7 @@ pub unsafe fn path(pid: u32) -> Option<String> {
 pub fn listed(list: &[String], path: &str) -> bool {
     !path.is_empty() && list.iter().any(|entry| entry.to_lowercase() == path)
 }
-unsafe fn gui(tid: u32) -> GUITHREADINFO {
+pub(super) unsafe fn gui(tid: u32) -> GUITHREADINFO {
     let mut g = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..Default::default()

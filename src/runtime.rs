@@ -289,16 +289,53 @@ fn paused_save_retry() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+#[cfg(feature = "flags")]
+fn tray_window(class: &str) -> bool {
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "#32768"
+    )
+}
+#[cfg(feature = "flags")]
+unsafe fn menu_active(tid: u32) -> bool {
+    let g = input::gui(tid);
+    g.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE) != 0
+        || !g.hwndMenuOwner.is_null()
+}
 // The foreground thread may have its own layout. Keep the sound baseline
 // separate from the icon so changing focus never requires redrawing it.
 #[cfg(feature = "flags")]
 #[derive(Default)]
 struct LayoutSound {
+    transient: bool,
+    returned: Option<Instant>,
     language: Option<u16>,
     focused_at: Option<Instant>,
 }
 #[cfg(feature = "flags")]
 impl LayoutSound {
+    // Keep the last application icon while the shell owns focus. Windows
+    // can restore the application's HKL a few frames after the menu closes.
+    fn accept(&mut self, temporary: bool, now: Instant) -> bool {
+        if temporary {
+            self.transient = true;
+            self.returned = None;
+            self.focus(now);
+            return false;
+        }
+        if self.transient {
+            if now.duration_since(*self.returned.get_or_insert(now)) < Duration::from_millis(150) {
+                return false;
+            }
+            self.transient = false;
+            self.returned = None;
+        }
+        true
+    }
     fn focus(&mut self, now: Instant) {
         self.language = None;
         self.focused_at = Some(now);
@@ -316,6 +353,41 @@ impl LayoutSound {
                 .focused_at
                 .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(100))
     }
+}
+#[cfg(all(test, feature = "flags"))]
+#[test]
+fn tray_menu_never_commits_temporary_layout() {
+    for class in [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "#32768",
+    ] {
+        assert!(tray_window(class));
+    }
+    assert!(!tray_window("CabinetWClass"));
+    let mut state = LayoutSound::default();
+    let start = Instant::now();
+    state.focus(start);
+    let (ru, en) = (0x04190419, 0x04090409);
+    let mut icon = ru;
+    assert!(!state.changed(ru, start));
+    for (ms, menu, id) in [
+        (500, true, en),
+        (1100, true, en),
+        (1150, false, en),
+        (1280, false, en),
+        (1310, false, ru),
+    ] {
+        let now = start + Duration::from_millis(ms);
+        if state.accept(menu, now) {
+            icon = id;
+            assert!(!state.changed(id, now));
+        }
+        assert_eq!(icon, ru);
+    }
+    assert!(state.changed(en, start + Duration::from_millis(1400)));
 }
 #[cfg(all(test, feature = "flags"))]
 #[test]
@@ -365,6 +437,8 @@ struct App {
     layout: usize,
     #[cfg(feature = "flags")]
     layout_sound: LayoutSound,
+    #[cfg(feature = "flags")]
+    tray_focus: bool,
     #[cfg(feature = "flags")]
     lang: String,
     #[cfg(feature = "flags")]
@@ -436,6 +510,12 @@ impl App {
     unsafe fn select(&mut self, win: HWND) {
         #[cfg(feature = "flags")]
         self.layout_sound.focus(Instant::now());
+        #[cfg(feature = "flags")]
+        {
+            let mut class = [0; 64];
+            let n = GetClassNameW(win, class.as_mut_ptr(), 64).max(0) as usize;
+            self.tray_focus = win == self.h || tray_window(&String::from_utf16_lossy(&class[..n]));
+        }
         #[cfg(feature = "flags")]
         self.flags.cancel_pulse();
         self.win = win;
@@ -548,6 +628,24 @@ impl App {
             return;
         }
         let id = GetKeyboardLayout(self.tid) as usize;
+        let sample = id != self.layout
+            || self.layout_sound.language.is_none()
+            || self.layout_sound.transient;
+        if sample
+            && (GetForegroundWindow() != win
+                || !self
+                    .layout_sound
+                    .accept(self.tray_focus || menu_active(self.tid), Instant::now()))
+        {
+            self.flags.cancel_pulse();
+            self.flags.display(None, &self.s);
+            self.timer(if self.layout_sound.returned.is_some() {
+                32
+            } else {
+                120
+            });
+            return;
+        }
         let changed = (id == 0 || id != self.layout || self.layout_sound.language.is_none())
             && self.layout_sound.changed(id, Instant::now())
             && self.s.enabled
@@ -603,7 +701,7 @@ impl App {
         ));
     }
     #[cfg(feature = "flags")]
-    unsafe fn menu(&self) {
+    unsafe fn menu(&mut self) {
         let m = CreatePopupMenu();
         if m.is_null() {
             return;
@@ -638,6 +736,7 @@ impl App {
             MIXER as usize,
             wide("Микшер громкости Windows").as_ptr(),
         );
+        self.layout_sound.accept(true, Instant::now());
         SetForegroundWindow(self.h);
         let id = TrackPopupMenu(
             m,
@@ -1005,6 +1104,8 @@ unsafe fn make_app(dir: PathBuf, s: Settings, h: HWND) -> App {
         layout: 0,
         #[cfg(feature = "flags")]
         layout_sound: LayoutSound::default(),
+        #[cfg(feature = "flags")]
+        tray_focus: false,
         #[cfg(feature = "flags")]
         lang: "xx".into(),
         #[cfg(feature = "flags")]
