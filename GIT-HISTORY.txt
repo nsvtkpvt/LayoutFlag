@@ -477,3 +477,24 @@ commit f8e2af77bea549998ca8767aebab4e84c1bde099
 
  GIT-HISTORY.txt | 61 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
  1 file changed, 61 insertions(+)
+commit e22c7198da21b542531055f28f96d467218b2da2
+2026-12-29T02:15:57+03:00 tag: v1.2.14
+Подготовить выпуск LayoutFlag v1.2.14 для четырёх редакций
+
+
+ CHANGELOG.md        |  4 ++--
+ GIT-HISTORY.txt     |  7 +++++++
+ README.txt          |  3 +++
+ releases/v1.2.14.md | 13 +++++++++++++
+ 4 files changed, 25 insertions(+), 2 deletions(-)
+commit 1bf99f2c4f3a83e49eb5b8f6594b9e55b6769c2b
+2026-12-29T21:38:12+03:00
+v1.2.15: сохранять раскладку приложения во время меню трея
+
+
+ CHANGELOG.md   |   4 ++++
+ Cargo.lock     |   2 +-
+ Cargo.toml     |   2 +-
+ src/input.rs   |   2 +-
+ src/runtime.rs | 103 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 5 files changed, 109 insertions(+), 4 deletions(-)
